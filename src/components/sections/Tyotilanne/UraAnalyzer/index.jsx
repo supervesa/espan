@@ -1,11 +1,12 @@
-// --- src/components/sections/Suunnitelma/UraAnalyzer/index.jsx ---
-import React, { useState, useEffect } from 'react';
-import { Wand2, Check, Loader2, Server, Minimize2, History, ArrowLeft, Trash2 } from 'lucide-react';
+// --- src/components/sections/Tyotilanne/UraAnalyzer/index.jsx ---
+import React, { useState, useEffect, useMemo } from 'react';
+import { Check, Loader2, Server, Minimize2, History, ArrowLeft, Trash2, FileJson } from 'lucide-react';
 import { supabase } from '../../../../utils/supabaseClient';
-import Modal from '../../../common/Modal'; 
+import Modal from '../../../common/Modal';
 import AlertBox from '../../../common/AlertBox';
 import { COMPANY_PATTERN, SCHOOL_PATTERN, HETU_PATTERN, SINGLE_DATE_PATTERN } from '../../../../utils/regex/core';
-import { extractGMServices } from '../../../../utils/regex/gmServiceExtractor'; 
+import { extractGMServices } from '../../../../utils/regex/gmServiceExtractor';
+import { parseUraJson } from '../../../../utils/regex/uraJsonExtractor';
 
 import Step1Input from './Step1Input';
 import Step2Results from './Step2Results';
@@ -14,29 +15,42 @@ import Step2Results from './Step2Results';
 // SALAUSFUNKTIOT JA HASH (Web Crypto API)
 // ==========================================
 const getHashSHA256 = async (str) => {
-    const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
-    return Array.prototype.map.call(new Uint8Array(buf), x=>(('00'+x.toString(16)).slice(-2))).join('');
+    const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+    return Array.prototype.map.call(new Uint8Array(buf), (x) => (('00' + x.toString(16)).slice(-2))).join('');
+};
+
+const arrayBufferToBase64 = (buffer) => {
+    let binary = '';
+    const bytes = new Uint8Array(buffer);
+    for (let i = 0; i < bytes.byteLength; i++) {
+        binary += String.fromCharCode(bytes[i]);
+    }
+    return window.btoa(binary);
 };
 
 const encryptNightfright = async (text, publicKeyPem) => {
-    const aesKey = await window.crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+    const aesKey = await window.crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
     const iv = window.crypto.getRandomValues(new Uint8Array(12));
     const encodedText = new TextEncoder().encode(text);
-    const ciphertextBuffer = await window.crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, aesKey, encodedText);
+    const ciphertextBuffer = await window.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, encodedText);
 
-    const pemHeader = "-----BEGIN PUBLIC KEY-----";
-    const pemFooter = "-----END PUBLIC KEY-----";
-    const pemContents = publicKeyPem.replace(pemHeader, "").replace(pemFooter, "").replace(/\s/g, "");
+    const pemHeader = '-----BEGIN PUBLIC KEY-----';
+    const pemFooter = '-----END PUBLIC KEY-----';
+    const pemContents = publicKeyPem.replace(pemHeader, '').replace(pemFooter, '').replace(/\s/g, '');
     const binaryDerString = window.atob(pemContents);
     const binaryDer = new Uint8Array(binaryDerString.length);
     for (let i = 0; i < binaryDerString.length; i++) binaryDer[i] = binaryDerString.charCodeAt(i);
 
-    const rsaPubKey = await window.crypto.subtle.importKey("spki", binaryDer.buffer, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["encrypt"]);
-    const exportedAesKey = await window.crypto.subtle.exportKey("raw", aesKey);
-    const encryptedAesKeyBuffer = await window.crypto.subtle.encrypt({ name: "RSA-OAEP" }, rsaPubKey, exportedAesKey);
+    const rsaPubKey = await window.crypto.subtle.importKey('spki', binaryDer.buffer, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+    const exportedAesKey = await window.crypto.subtle.exportKey('raw', aesKey);
+    const encryptedAesKeyBuffer = await window.crypto.subtle.encrypt({ name: 'RSA-OAEP' }, rsaPubKey, exportedAesKey);
 
-    const toBase64 = (buffer) => window.btoa(String.fromCharCode(...new Uint8Array(buffer)));
-    return { type: "nightfright", nf_key: toBase64(encryptedAesKeyBuffer), nf_iv: toBase64(iv), nf_data: toBase64(ciphertextBuffer) };
+    return {
+        type: 'nightfright',
+        nf_key: arrayBufferToBase64(encryptedAesKeyBuffer),
+        nf_iv: arrayBufferToBase64(iv),
+        nf_data: arrayBufferToBase64(ciphertextBuffer)
+    };
 };
 // ==========================================
 
@@ -57,31 +71,39 @@ const UraAnalyzer = ({ isOpen, onClose, actions, state, dynamicKeys }) => {
     const [escoProfession, setEscoProfession] = useState('');
     const [activeTriggers, setActiveTriggers] = useState([]);
     const [tilaTyoton, setTilaTyoton] = useState(false);
-    const [aktiivisetPalvelut, setAktiivisetPalvelut] = useState([]); 
+    const [aktiivisetPalvelut, setAktiivisetPalvelut] = useState([]);
+    const [selectedRecommendedIds, setSelectedRecommendedIds] = useState([]);
 
     const resetState = () => {
         setStep(1); setRawData(''); setAiResult({});
         setFinescoSector(''); setEscoProfession(''); setTilaTyoton(false);
-        setAktiivisetPalvelut([]); setActiveTriggers([]); setError(null);
-        setLoadingMessage(''); setIsMinimized(false); setCachedResult(null);
+        setAktiivisetPalvelut([]); setActiveTriggers([]); setSelectedRecommendedIds([]);
+        setError(null); setLoadingMessage(''); setIsMinimized(false); setCachedResult(null);
     };
 
+    // ==========================================
+    // ADAPTIIVINEN JSON-TUNNISTUS (Vain muistissa)
+    // ==========================================
+    const jsonParseResult = useMemo(() => parseUraJson(rawData), [rawData]);
+    const isJsonInput = jsonParseResult.isJson;
+
     const getProtectedDates = (text) => {
+        if (isJsonInput) return [];
         const { foundServices } = extractGMServices(text);
         const dates = [];
-        foundServices.forEach(s => {
+        foundServices.forEach((s) => {
             if (['tyokokeilu', 'palkkatuki', 'tyovoimakoulutus', 'kuntouttava_tyotoiminta'].includes(s.entity_key)) {
                 if (s.data.alku) dates.push(s.data.alku);
                 if (s.data.loppu) dates.push(s.data.loppu);
             }
         });
-        return [...new Set(dates)]; 
+        return [...new Set(dates)];
     };
 
     const protectedDates = getProtectedDates(rawData);
 
     const handleAutoAnonymize = () => {
-        if (!rawData) return;
+        if (!rawData || isJsonInput) return;
         let cleaned = rawData;
         protectedDates.forEach((date, i) => {
             const regex = new RegExp(`\\b${date.replace(/\./g, '\\.')}\\b`, 'g');
@@ -98,44 +120,76 @@ const UraAnalyzer = ({ isOpen, onClose, actions, state, dynamicKeys }) => {
     };
 
     let textForRiskCheck = rawData;
-    protectedDates.forEach((date) => {
-        const regex = new RegExp(`\\b${date.replace(/\./g, '\\.')}\\b`, 'g');
-        textForRiskCheck = textForRiskCheck.replace(regex, ''); 
-    });
+    if (!isJsonInput) {
+        protectedDates.forEach((date) => {
+            const regex = new RegExp(`\\b${date.replace(/\./g, '\\.')}\\b`, 'g');
+            textForRiskCheck = textForRiskCheck.replace(regex, '');
+        });
+    }
 
-    const hasRisks = Boolean(
-        textForRiskCheck.match(COMPANY_PATTERN) || 
-        textForRiskCheck.match(SCHOOL_PATTERN) || 
-        textForRiskCheck.match(HETU_PATTERN) || 
+    const hasRisks = isJsonInput ? false : Boolean(
+        textForRiskCheck.match(COMPANY_PATTERN) ||
+        textForRiskCheck.match(SCHOOL_PATTERN) ||
+        textForRiskCheck.match(HETU_PATTERN) ||
         textForRiskCheck.match(SINGLE_DATE_PATTERN)
     );
 
     // ==========================================
-    // MAGIC CACHE (Välimuistin tarkistus)
+    // MAGIC CACHE (Ohitetaan JSON-tilassa, ei DB-kutsuja)
     // ==========================================
     useEffect(() => {
+        if (isJsonInput) {
+            setCachedResult(null);
+            return;
+        }
         if (rawData.length > 50 && !hasRisks) {
             getHashSHA256(rawData).then(async (hash) => {
                 const { data } = await supabase.schema('espan').from('waiting_room')
                     .select('last_result').eq('last_content_hash', hash).eq('status', 'done').order('created_at', { ascending: false }).maybeSingle();
-                
+
                 if (data) setCachedResult(data.last_result);
                 else setCachedResult(null);
             });
         } else {
             setCachedResult(null);
         }
-    }, [rawData, hasRisks]);
+    }, [rawData, hasRisks, isJsonInput]);
 
     // ==========================================
-    // MAC MINI ANALYYSI (Uusi työ)
+    // PAIKALLINEN JSON-PURKU (Ei tietokantatallennusta)
+    // ==========================================
+    const handleAnalyzeJson = () => {
+        if (!jsonParseResult.isJson) return setError('Syöte ei sisältänyt tunnistettavaa URA-JSONia.');
+        setError(null);
+
+        setAiResult({
+            tyohistoria: jsonParseResult.tyohistoria,
+            suoritetut_koulutukset: jsonParseResult.suoritetut_koulutukset
+        });
+        setFinescoSector('');
+        setEscoProfession(jsonParseResult.escoProfession || '');
+        setTilaTyoton(jsonParseResult.tilaTyoton === true);
+        setAktiivisetPalvelut(jsonParseResult.aktiivisetPalvelut || []);
+        setActiveTriggers(jsonParseResult.activeTriggers || []);
+        setSelectedRecommendedIds([]);
+
+        setStep(2);
+    };
+
+    // ==========================================
+    // MAC MINI ANALYYSI (Vapaateksti)
     // ==========================================
     const handleAnalyzeLocal = async () => {
-        if (!rawData.trim()) return setError("Syötä URA-historia ensin.");
-        setError(null); 
+        if (!rawData.trim()) return setError('Syötä URA-historia ensin.');
+
+        if (isJsonInput) {
+            handleAnalyzeJson();
+            return;
+        }
+
+        setError(null);
         setIsAnalyzing(true);
-        
-        // HUOMIO: Palvelut (aktiiviset_palvelut) poistettu AI:n taakasta!
+
         const systemPrompt = `Olet datanpurkaja. Tehtäväsi on lukea asiakkaan epärakenteinen työ- ja koulutushistoria ja muuttaa se TÄSMÄLLEEN pyydettyyn JSON-muotoon.
 
 SÄÄNNÖT:
@@ -153,7 +207,7 @@ JSON-RAKENNE JOTA NOUDATAT:
 }`;
 
         try {
-            const rsaPubKey = import.meta.env.VITE_PUBLIC_RSA_KEY; 
+            const rsaPubKey = import.meta.env.VITE_PUBLIC_RSA_KEY;
             let finalSourceConfig;
             let finalPrompt = systemPrompt;
 
@@ -162,7 +216,7 @@ JSON-RAKENNE JOTA NOUDATAT:
                 finalSourceConfig = await encryptNightfright(rawData, rsaPubKey);
             } else {
                 setLoadingMessage('Huom: Salausavainta ei löytynyt, lähetetään teksti salaamattomana...');
-                finalSourceConfig = { type: "direct_prompt" };
+                finalSourceConfig = { type: 'direct_prompt' };
                 finalPrompt = `${systemPrompt}\n\nASIAKKAAN TYÖHISTORIA:\n${rawData}`;
             }
 
@@ -172,10 +226,10 @@ JSON-RAKENNE JOTA NOUDATAT:
                 .schema('espan')
                 .from('waiting_room')
                 .insert([{
-                    model: 'qwen2.5-coder:14b', // VAIHDETTU TAKAISIN ÄLYKKÄÄMPÄÄN MALLIIN
+                    model: 'qwen2.5-coder:14b',
                     system_prompt: finalPrompt,
                     source_config: finalSourceConfig,
-                    output_config: { type: "ui_component", component: "UraAnalyzer" },
+                    output_config: { type: 'ui_component', component: 'UraAnalyzer' },
                     status: 'waiting',
                     schedule_slot: 'immediate'
                 }])
@@ -187,74 +241,66 @@ JSON-RAKENNE JOTA NOUDATAT:
 
             const channel = supabase
                 .channel(`task-${taskId}`)
-                .on('postgres_changes', { event: 'UPDATE', schema: 'espan', table: 'waiting_room', filter: `id=eq.${taskId}` },
-                (payload) => {
-                    const status = payload.new.status;
-                    if (status === 'processing') setLoadingMessage('Mac Mini purkaa lukitusta ja erottelee dataa...');
-                    
-                    if (status === 'done') {
-                        supabase.removeChannel(channel);
-                        handleLocalResult(payload.new.last_result);
-                    }
-                    if (status === 'error') {
-                        supabase.removeChannel(channel);
-                        setError(`Paikallinen analyysi epäonnistui: ${payload.new.error_log}`);
-                        setIsAnalyzing(false);
-                        setIsMinimized(false); 
-                    }
-                }).subscribe();
+                .on(
+                    'postgres_changes',
+                    { event: 'UPDATE', schema: 'espan', table: 'waiting_room', filter: `id=eq.${taskId}` },
+                    (payload) => {
+                        const status = payload.new.status;
+                        if (status === 'processing') setLoadingMessage('Mac Mini purkaa lukitusta ja erottelee dataa...');
 
+                        if (status === 'done') {
+                            supabase.removeChannel(channel);
+                            handleLocalResult(payload.new.last_result);
+                        }
+                        if (status === 'error') {
+                            supabase.removeChannel(channel);
+                            setError(`Paikallinen analyysi epäonnistui: ${payload.new.error_log}`);
+                            setIsAnalyzing(false);
+                            setIsMinimized(false);
+                        }
+                    }
+                )
+                .subscribe();
         } catch (err) {
             setError(`Virhe lähetysvaiheessa: ${err.message}`);
             setIsAnalyzing(false);
         }
     };
 
-    // =================================================================
-    // TUHOUTUMATON JSON-PARSERI JA REGEX-YHDISTÄJÄ
-    // =================================================================
     const handleLocalResult = (rawResult) => {
         try {
-            console.log("📥 AI palautti raakatekstin:", rawResult);
-
             const jsonStartIndex = rawResult.indexOf('{');
             const jsonEndIndex = rawResult.lastIndexOf('}');
 
             if (jsonStartIndex === -1 || jsonEndIndex === -1) {
-                throw new Error("Vastauksesta ei löytynyt JSON-rakennetta.");
+                throw new Error('Vastauksesta ei löytynyt JSON-rakennetta.');
             }
 
-            let cleanJsonString = rawResult.substring(jsonStartIndex, jsonEndIndex + 1);
-
-            let safeString = cleanJsonString;
+            let safeString = rawResult.substring(jsonStartIndex, jsonEndIndex + 1);
             safeString = safeString.replace(COMPANY_PATTERN, '[ORGANISAATIO]');
             safeString = safeString.replace(SCHOOL_PATTERN, '[OPPILAITOS]');
             safeString = safeString.replace(HETU_PATTERN, '[HETU]');
 
             const parsedData = JSON.parse(safeString);
-            
-            // 1. Koulutusten ja työpaikkojen mappaus (Tulee AI:lta)
-            const mappedKoulutukset = (parsedData.koulutukset || []).map(k => ({ tutkinto: k.tutkinto, vuosi: k.aika }));
-            const tyohistoriaList = (parsedData.tyopaikat || []).map(t => `• ${t.aika}: ${t.tehtava}`).join('\n');
 
-            // 2. TÄRKEIN KORJAUS: Haetaan palvelut millintarkasti omasta Regex-funktiostasi!
+            const mappedKoulutukset = (parsedData.koulutukset || []).map((k) => ({ tutkinto: k.tutkinto, vuosi: k.aika }));
+            const tyohistoriaList = (parsedData.tyopaikat || []).map((t) => `• ${t.aika}: ${t.tehtava}`).join('\n');
             const regexServices = extractGMServices(rawData).foundServices || [];
 
             setAiResult({ tyohistoria: tyohistoriaList || 'Ei selkeitä työpaikkamerkintöjä.', suoritetut_koulutukset: mappedKoulutukset });
-            setFinescoSector(''); 
+            setFinescoSector('');
             setEscoProfession(parsedData.esco_pääammatti || '');
             setTilaTyoton(parsedData.onko_tyoton_nyt === true);
-            setAktiivisetPalvelut(regexServices); // Tässä käytetään vihdoin luotettavaa Regex-lähdettä
-            setActiveTriggers(parsedData.ammatilliset_huomiot || []); 
-            
+            setAktiivisetPalvelut(regexServices);
+            setActiveTriggers(parsedData.ammatilliset_huomiot || []);
+            setSelectedRecommendedIds([]);
+
             setStep(2);
             setIsAnalyzing(false);
             setError(null);
-            
         } catch (e) {
-            console.error("❌ Parsintavirhe:", e.message);
-            console.error("❌ Tekoälyn antama viallinen sisältö:", rawResult);
-            setError("Tekoälyn vastaus ei ollut oikeassa muodossa (Katso konsoli F12). Yritä uudelleen.");
+            console.error('Parsintavirhe:', e.message);
+            setError('Tekoälyn vastaus ei ollut oikeassa muodossa (Katso konsoli F12). Yritä uudelleen.');
             setIsAnalyzing(false);
             setIsMinimized(false);
         }
@@ -267,57 +313,96 @@ JSON-RAKENNE JOTA NOUDATAT:
     const handleAccept = async () => {
         setIsSaving(true);
         try {
-            const DIVIDER = "Työhistoria:";
+            const DIVIDER = 'Työhistoria:';
             let existingText = state['custom-tyotilanne'] || '';
             if (existingText.includes(DIVIDER)) existingText = existingText.split(DIVIDER)[0].trim();
 
-            let finalNotes = existingText ? `${existingText}\n\n${DIVIDER}\n${aiResult.tyohistoria || ''}` : `${DIVIDER}\n${aiResult.tyohistoria || ''}`;
-            finalNotes = finalNotes.replace(/\n{3,}/g, '\n\n').trim();
-
-            actions.onUpdateCustomText('tyotilanne', finalNotes);
+            if (aiResult.tyohistoria && aiResult.tyohistoria !== 'Ei selkeitä työpaikkamerkintöjä.') {
+                let finalNotes = existingText ? `${existingText}\n\n${DIVIDER}\n${aiResult.tyohistoria}` : `${DIVIDER}\n${aiResult.tyohistoria}`;
+                finalNotes = finalNotes.replace(/\n{3,}/g, '\n\n').trim();
+                actions.onUpdateCustomText('tyotilanne', finalNotes);
+            }
 
             if (dynamicKeys && dynamicKeys.tyoton && tilaTyoton) {
                 const currentSectionState = state['tyotilanne'] || {};
                 if (!currentSectionState[dynamicKeys.tyoton]) {
-                    actions.onSelect('tyotilanne', dynamicKeys.tyoton, true); 
+                    actions.onSelect('tyotilanne', dynamicKeys.tyoton, true);
                 }
             }
 
             if (aktiivisetPalvelut && aktiivisetPalvelut.length > 0) {
-                const newServices = aktiivisetPalvelut.map(srv => ({
-                    id: window.crypto.randomUUID(), 
-                    entity_key: srv.entity_key,
-                    data: { alku: srv.data?.alku || '', loppu: srv.data?.loppu || '', tarkenne: srv.data?.tarkenne || '' }, // Käytetään regex-objektin muotoa
-                    meta: { source: 'ai_analyzer_local', timestamp: new Date().toISOString() }
-                }));
+                const newServices = aktiivisetPalvelut.map((srv) => {
+                    const tarkenne = srv.data?.tarkenne || srv.data?.nimi || srv.data?.jarjestaja || '';
+                    return {
+                        id: window.crypto.randomUUID(),
+                        entity_key: srv.entity_key,
+                        category: srv.category || (srv.entity_key?.startsWith('opiskelu') ? 'opiskelu' : 'palvelu'),
+                        data: {
+                            alku: srv.data?.alku || '',
+                            loppu: srv.data?.loppu || '',
+                            tarkenne,
+                            nimi: srv.data?.nimi || tarkenne,
+                            jarjestaja: srv.data?.jarjestaja || tarkenne,
+                            palvelutyyppi: srv.data?.palvelutyyppi || '',
+                            paivatViikossa: srv.data?.paivatViikossa || '',
+                            tunnitPaivassa: srv.data?.tunnitPaivassa || ''
+                        },
+                        meta: {
+                            ...srv.meta,
+                            source: srv.meta?.source || 'ai_analyzer_local',
+                            timestamp: new Date().toISOString()
+                        }
+                    };
+                });
                 const currentServices = Array.isArray(state.sessionServices) ? state.sessionServices : [];
                 actions.onUpdateVariable('global', 'sessionServices', [...currentServices, ...newServices]);
             }
 
             if (aiResult.suoritetut_koulutukset && aiResult.suoritetut_koulutukset.length > 0) {
-                const newEducations = aiResult.suoritetut_koulutukset.map(edu => ({
-                    id: window.crypto.randomUUID(), 
-                    data: { tutkinto: edu.tutkinto, vuosi: edu.vuosi || '' }, 
-                    meta: { source: 'ai_analyzer_local', timestamp: new Date().toISOString() }
+                const newEducations = aiResult.suoritetut_koulutukset.map((edu) => ({
+                    id: window.crypto.randomUUID(),
+                    data: { tutkinto: edu.tutkinto, vuosi: edu.vuosi || '', valmis: edu.valmis !== false },
+                    meta: { source: isJsonInput ? 'ura_json' : 'ai_analyzer_local', timestamp: new Date().toISOString() }
                 }));
                 const currentEdus = Array.isArray(state.sessionEducations) ? state.sessionEducations : [];
                 actions.onUpdateVariable('global', 'sessionEducations', [...currentEdus, ...newEducations]);
             }
 
+            // Siirretään Step2-näkymässä valitut katalogipalvelut suunnitelmaan (muistitilaan)
+            if (selectedRecommendedIds.length > 0) {
+                const rawSuunnitelma = state.suunnitelma || {};
+                const currentSuunnitelma = Array.isArray(rawSuunnitelma)
+                    ? rawSuunnitelma.reduce((acc, key) => ({ ...acc, [key]: true }), {})
+                    : { ...rawSuunnitelma };
+
+                selectedRecommendedIds.forEach((id) => {
+                    currentSuunnitelma[id] = true;
+                });
+
+                if (actions.updateSectionData) actions.updateSectionData('suunnitelma', currentSuunnitelma);
+                else if (actions.updateSection) actions.updateSection('suunnitelma', currentSuunnitelma);
+
+                if (typeof actions.onUpdateAsiakas === 'function') {
+                    const currentMaster = new Set(state.asiakas?.valitut_palvelut_id || []);
+                    selectedRecommendedIds.forEach((id) => currentMaster.add(id));
+                    actions.onUpdateAsiakas('valitut_palvelut_id', Array.from(currentMaster));
+                }
+            }
+
             if (escoProfession) actions.onUpdateAsiakas('tavoiteammatti_esco_nimi', escoProfession);
-            
+
             resetState();
-            onClose(); 
-        } catch (err) { 
-            setError("Virhe siirrossa."); 
-        } finally { 
-            setIsSaving(false); 
+            onClose();
+        } catch (err) {
+            setError('Virhe siirrossa.');
+        } finally {
+            setIsSaving(false);
         }
     };
 
     if (isMinimized) {
         return (
-            <div 
+            <div
                 style={{
                     position: 'fixed', top: '80px', left: '20px', zIndex: 9999,
                     backgroundColor: '#fff', padding: '1rem', borderRadius: '12px',
@@ -349,11 +434,11 @@ JSON-RAKENNE JOTA NOUDATAT:
     if (!isOpen) return null;
 
     return (
-        <Modal 
-            isOpen={isOpen} 
-            onClose={handleCancel} 
-            title="Työ- ja palveluhistorian Purku (Salattu Lokaali & Gemini)" 
-            icon={Server} 
+        <Modal
+            isOpen={isOpen}
+            onClose={handleCancel}
+            title="Työ- ja palveluhistorian Purku (JSON & Mac Mini AI)"
+            icon={isJsonInput ? FileJson : Server}
             footer={
                 <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
                     <div style={{ display: 'flex', gap: '0.5rem' }}>
@@ -369,7 +454,7 @@ JSON-RAKENNE JOTA NOUDATAT:
                     </div>
 
                     <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                        {step === 1 ? ( 
+                        {step === 1 ? (
                             <>
                                 {rawData && (
                                     <button className="btn btn--secondary" onClick={resetState} disabled={isAnalyzing} style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
@@ -383,28 +468,63 @@ JSON-RAKENNE JOTA NOUDATAT:
                                     </button>
                                 )}
 
-                                {cachedResult ? (
-                                    <button className="btn btn--primary" onClick={() => handleLocalResult(cachedResult)} disabled={isAnalyzing || hasRisks} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', backgroundColor: 'var(--color-primary)' }}> 
+                                {isJsonInput ? (
+                                    <button
+                                        className="btn btn--primary"
+                                        onClick={handleAnalyzeJson}
+                                        style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', backgroundColor: 'var(--color-success)', borderColor: 'var(--color-success)' }}
+                                    >
+                                        <FileJson size={16} /> Pura JSON paikallisesti
+                                    </button>
+                                ) : cachedResult ? (
+                                    <button className="btn btn--primary" onClick={() => handleLocalResult(cachedResult)} disabled={isAnalyzing || hasRisks} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', backgroundColor: 'var(--color-primary)' }}>
                                         <History size={16} /> Palauta aiempi tulos
                                     </button>
                                 ) : (
-                                    <button className="btn" onClick={handleAnalyzeLocal} disabled={isAnalyzing || !rawData.trim() || hasRisks} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}> 
-                                        {isAnalyzing ? <><Loader2 size={16} className="animate-spin" /> {loadingMessage}</> : <><Server size={16} /> 1. Salattu käsittely (Mac Mini)</>} 
-                                    </button> 
+                                    <button className="btn" onClick={handleAnalyzeLocal} disabled={isAnalyzing || !rawData.trim() || hasRisks} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                        {isAnalyzing ? <><Loader2 size={16} className="animate-spin" /> {loadingMessage}</> : <><Server size={16} /> 1. Salattu käsittely (Mac Mini)</>}
+                                    </button>
                                 )}
                             </>
-                        ) : ( 
-                            <button className="btn btn--success" onClick={handleAccept} disabled={isSaving} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', backgroundColor: 'var(--color-success)', borderColor: 'var(--color-success)' }}> 
-                                {isSaving ? <><Loader2 size={16} className="animate-spin" /> Siirretään...</> : <><Check size={16} /> Hyväksy datasiirto</>} 
-                            </button> 
+                        ) : (
+                            <button className="btn btn--success" onClick={handleAccept} disabled={isSaving} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', backgroundColor: 'var(--color-success)', borderColor: 'var(--color-success)' }}>
+                                {isSaving ? <><Loader2 size={16} className="animate-spin" /> Siirretään...</> : <><Check size={16} /> Hyväksy datasiirto</>}
+                            </button>
                         )}
                     </div>
                 </div>
             }
         >
             {error && <AlertBox type="danger">{error}</AlertBox>}
-            {step === 1 && <Step1Input rawData={rawData} setRawData={setRawData} hasRisks={hasRisks} onAutoAnonymize={handleAutoAnonymize} isAnalyzing={isAnalyzing} protectedDates={protectedDates} />}
-            {step === 2 && <Step2Results aiResult={aiResult} setAiResult={setAiResult} finescoSector={finescoSector} setFinescoSector={setFinescoSector} escoProfession={escoProfession} setEscoProfession={setEscoProfession} tilaTyoton={tilaTyoton} aktiivisetPalvelut={aktiivisetPalvelut} activeTriggers={activeTriggers} setActiveTriggers={setActiveTriggers} />}
+            {step === 1 && (
+                <Step1Input
+                    rawData={rawData}
+                    setRawData={setRawData}
+                    hasRisks={hasRisks}
+                    onAutoAnonymize={handleAutoAnonymize}
+                    isAnalyzing={isAnalyzing}
+                    protectedDates={protectedDates}
+                    jsonPreview={jsonParseResult}
+                />
+            )}
+            {step === 2 && (
+                <Step2Results
+                    state={state}
+                    aiResult={aiResult}
+                    setAiResult={setAiResult}
+                    finescoSector={finescoSector}
+                    setFinescoSector={setFinescoSector}
+                    escoProfession={escoProfession}
+                    setEscoProfession={setEscoProfession}
+                    tilaTyoton={tilaTyoton}
+                    aktiivisetPalvelut={aktiivisetPalvelut}
+                    setAktiivisetPalvelut={setAktiivisetPalvelut}
+                    activeTriggers={activeTriggers}
+                    setActiveTriggers={setActiveTriggers}
+                    selectedRecommendedIds={selectedRecommendedIds}
+                    setSelectedRecommendedIds={setSelectedRecommendedIds}
+                />
+            )}
         </Modal>
     );
 };
