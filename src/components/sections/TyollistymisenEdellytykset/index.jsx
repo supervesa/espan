@@ -53,7 +53,6 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
     const [phrases, setPhrases] = useState([]);
     const [loading, setLoading] = useState(true);
 
-    // Kaikkien 3 paneelin rakenteinen tila (autoText ja notes pidetään erillään)
     const [data, setData] = useState({
         escoNimi: state.asiakas?.tavoiteammatti_esco_nimi || '',
         finescoAla: state.asiakas?.tavoiteammatti_finesco_ala || '',
@@ -69,18 +68,19 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
         soteTarpeet: [],
         vireillaEtuudet: [],
         hylatytEtuudet: [],
+        tyokykyKirjaus: '',
+        tyokykyLisatieto: '',
+        tyokykyToimenpiteet: [],
         autoText: { box1: '', box2: '', box3: '' },
         notes: { box1: '', box2: '', box3: '' }
     });
 
-    // URA-imurin pohjateksti erillään laatikosta 3
     const [uraMuistiinpanot, setUraMuistiinpanot] = useState('');
 
-    // Lopullisen 33 § arviokentän tila, historia ja muutostunnistus
     const [finalArvio, setFinalArvio] = useState(state['custom-lopullinen_33_arvio'] || '');
     const [arvioMode, setArvioMode] = useState(
         state['custom-lopullinen_33_arvio']?.trim() ? 'manual' : 'boxes'
-    ); // 'boxes' | 'ai' | 'manual'
+    );
     const [previousArvio, setPreviousArvio] = useState(null);
     const [lastAiFingerprint, setLastAiFingerprint] = useState(null);
     const [aiOhje, setAiOhje] = useState('');
@@ -105,23 +105,24 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
         }));
     }, []);
 
-    // Haetaan paneelien tarvitsemat fraasit
     useEffect(() => {
         const fetchPhrases = async () => {
             try {
-        const { data: dbData, error } = await supabase
-    .from('phrases')
-    .select('*')
-    .in('grouping_key', [
-        'vahvuus_haku',
-        'este_haku',
-        'este_markkina',
-        'este_elamantila',
-        'etuus_vireilla',
-        'etuus_hylatty',
-        'muut_tuet'
-    ])
-    .order('priority_score', { ascending: true });
+                const { data: dbData, error } = await supabase
+                    .from('phrases')
+                    .select('*')
+                    .in('grouping_key', [
+                        'vahvuus_haku',
+                        'este_haku',
+                        'este_markkina',
+                        'este_elamantila',
+                        'etuus_vireilla',
+                        'etuus_hylatty',
+                        'muut_tuet',
+                        'tyokyky_toimenpide',
+                        'tyokyky_palveluohjaus'
+                    ])
+                    .order('priority_score', { ascending: true });
 
                 if (!error && dbData) {
                     setPhrases(dbData);
@@ -135,7 +136,6 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
         fetchPhrases();
     }, []);
 
-    // Yhdistetty työttömyyden keston laskenta ja automaattinen PITKA_TYOTTOMYYS-synkronointi
     const laskettuKestoKk = useMemo(() => {
         const fromDate = computeMonthsFromStartDate(state.suunnitelman_perustiedot);
         const fromAsiakas = Number(state.asiakas?.tyottomyyden_kesto_kk) || 0;
@@ -153,7 +153,6 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [laskettuKestoKk]);
 
-    // URA-imurin tuoma teksti omaan kokoontaitettavaan lohkoon
     useEffect(() => {
         const imuroituTeksti = state['custom-edellytykset'];
         if (imuroituTeksti && imuroituTeksti.trim().length > 0) {
@@ -168,7 +167,6 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [state['custom-edellytykset']]);
 
-    // Yhdistää kunkin laatikon valinnat ja käsin tehdyt tarkennukset
     const boxCombined = useMemo(() => {
         const join = (autoStr, noteStr) =>
             [autoStr, noteStr].map((s) => (s || '').trim()).filter(Boolean).join('\n\n');
@@ -183,14 +181,12 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
         return [boxCombined.box1, boxCombined.box2, boxCombined.box3].filter(Boolean).join('\n\n');
     }, [boxCombined]);
 
-    // Laatikot-tilassa lopullinen arvio päivittyy automaattisesti
     useEffect(() => {
         if (arvioMode === 'boxes') {
             setFinalArvio(laatikoidenKoonti);
         }
     }, [laatikoidenKoonti, arvioMode]);
 
-    // Synkronoidaan lopullinen 33 § arvio globaaliin tilaan (käytetään mm. lähetteissä)
     useEffect(() => {
         const nykyinen = state['custom-lopullinen_33_arvio'] || '';
         if (actions?.onUpdateCustomText && finalArvio !== nykyinen) {
@@ -199,7 +195,6 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [finalArvio]);
 
-    // Koostaa anonymisoidun tietopaketin 33 § kertomusgeneraattorille
     const generatorPayload = useMemo(() => {
         const signals = state.signals || {};
 
@@ -247,7 +242,6 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
             ? rawWork.split('Työhistoria:')[1].trim()
             : rawWork;
 
-        // Kielitaito
         const kieliParts = [];
         const manualFi = (state['custom-kielitaso_suomi'] || state['custom-kielitaso'] || '').trim();
         if (manualFi) kieliParts.push(`Suomi (${manualFi})`);
@@ -257,7 +251,6 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
         if (!manualFi && fiSignals.length > 0) kieliParts.push(`Suomi (${fiSignals.join(', ')})`);
         if (isSignalActive(signals, 'osallistuu_tulkki')) kieliParts.push('Tulkkitarve');
 
-        // Digitaidot
         let digitaidot = '';
         if (isSignalActive(signals, 'hyvat_digitaidot')) {
             digitaidot = 'Hyvät valmiudet sähköiseen asiointiin';
@@ -269,30 +262,37 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
             digitaidot = 'Puutteelliset digitaidot tai puuttuva vahva tunnistautuminen';
         }
 
-        // Työkyky
-        let tyokyky = '';
+        // Työkyky-osio (luetaan oikea avain custom-tyokyky_paavalinta + oma arvio)
+        const tkPaavalinta =
+            state['custom-tyokyky_paavalinta'] ||
+            state.tyokyky?.tyokyky_paavalinta ||
+            '';
+        const isOmaArvioMatala = isSignalActive(signals, 'tyokyky_oma_arvio_matala');
+
+        const tyokykyParts = [];
         if (
+            tkPaavalinta === 'tyokyky_alentunut' ||
             isSignalActive(signals, 'TYOKYKY_ALENTUNUT') ||
-            isSignalActive(signals, 'tyokyky_alentunut') ||
-            state.tyokyky?.tyokyky_paavalinta === 'tyokyky_alentunut'
+            isSignalActive(signals, 'tyokyky_alentunut')
         ) {
-            tyokyky = 'Alentunut työkyky / osatyökykyisyys';
+            tyokykyParts.push('Alentunut työkyky / osatyökykyisyys');
         } else if (
+            tkPaavalinta === 'tyokyky_selvityksessa' ||
             isSignalActive(signals, 'TYOKYKY_SELVITYKSESSA') ||
-            isSignalActive(signals, 'tyokyky_selvityksessa') ||
-            state.tyokyky?.tyokyky_paavalinta === 'tyokyky_selvityksessa'
+            isSignalActive(signals, 'tyokyky_selvityksessa')
         ) {
-            tyokyky = 'Työkyky selvityksessä';
+            tyokykyParts.push('Työkyky selvityksessä');
+        }
+        if (isOmaArvioMatala) {
+            tyokykyParts.push('Asiakkaan oma arvio työkyvystä matala (≤ 5/10)');
         }
 
-        // Nuorisotakuu
         const sv =
             state.suunnitelman_perustiedot?.syntymavuosi?.muuttujat?.['[SYNTYMÄVUOSI]'] ||
             state.suunnitelman_perustiedot?.syntymavuosi?.muuttujat?.SYNTYMÄVUOSI;
         const svNum = sv ? parseInt(String(sv).replace(/\D/g, ''), 10) : null;
         const nuorisotakuu = Boolean(svNum && new Date().getFullYear() - svNum < 25);
 
-        // Erotetaan työnhaun muoto ja etuudet toisistaan
         const tyonhakuMuoto = [];
         if (Object.keys(signals).some((k) => isSignalActive(signals, k) && k.toLowerCase().includes('kokoaika'))) {
             tyonhakuMuoto.push('Hakee kokoaikatyötä');
@@ -314,7 +314,11 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
             });
 
         const aktiivisetHuomiot = phrases
-            .filter((p) => isSignalActive(signals, p.phrase_key))
+            .filter(
+                (p) =>
+                    !['tyokyky_toimenpide', 'tyokyky_palveluohjaus'].includes(p.grouping_key) &&
+                    isSignalActive(signals, p.phrase_key)
+            )
             .map((p) => p.short_title || p.base_text)
             .filter(Boolean);
 
@@ -342,22 +346,24 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
             markkina_arvio: data.mahdollisuudet?.label || '',
             kielitaito: kieliParts.join(', '),
             kielimuuri_arvioon: Boolean(data.includeLanguageWarning),
-            osaamisen_palvelut: data.osaamisenPalvelut || [],
             tyottomyyden_kesto_kk: data.tyottomyydenKestoKk || null,
             pitkittynyt_tyottomyys: Boolean(data.onPitkittynyt),
             nuorisotakuu,
-            tyokyky,
+            tyokyky: tyokykyParts.join(', '),
+            tyokyky_kirjaus: data.tyokykyKirjaus || '',
+            tyokyky_lisatieto: data.tyokykyLisatieto || '',
+            tyokyky_toimenpiteet: data.tyokykyToimenpiteet || [],
             tyonhaku_muoto: tyonhakuMuoto,
             etuudet,
             vireilla_etuudet: data.vireillaEtuudet || [],
             hylatyt_etuudet: data.hylatytEtuudet || [],
             sote_tarpeet: data.soteTarpeet || [],
+            osaamisen_palvelut: data.osaamisenPalvelut || [],
             kuntouttavat_palvelut: data.kuntouttavatPalvelut || [],
             aktiiviset_huomiot: aktiivisetHuomiot
         };
     }, [state, data, boxCombined, uraMuistiinpanot, aiOhje, phrases]);
 
-    // Sormenjälki muutostunnistusta varten (huomaa jos ylälaatikoita muokataan AI-ajon jälkeen)
     const currentFingerprint = useMemo(
         () => JSON.stringify({ ...generatorPayload, asiantuntijan_ohje: '' }),
         [generatorPayload]
@@ -406,6 +412,11 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
     if (loading) return <div className="section-container">Ladataan arviota ja tietokantaa...</div>;
 
     const totalPalvelut = (data.osaamisenPalvelut?.length || 0) + (data.kuntouttavatPalvelut?.length || 0);
+    const hasTyokykyData = Boolean(
+        generatorPayload.tyokyky ||
+        generatorPayload.tyokyky_kirjaus ||
+        generatorPayload.tyokyky_toimenpiteet.length > 0
+    );
 
     return (
         <section className="section-container">
@@ -413,7 +424,6 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
                 <h2 className="section-title thv-section-title">Työllistymisen edellytysten arviointi (33 §)</h2>
             </div>
 
-            {/* URA-TUONNIN POHJATEKSTI ERILLÄÄN LAATIKOSTA 3 */}
             {uraMuistiinpanot && (
                 <div style={{ marginBottom: '1.5rem' }}>
                     <Accordion title="URA-tuonnin muistiinpanot (mukana 33 § kertomuksessa)" defaultOpen={false}>
@@ -428,7 +438,6 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
                 </div>
             )}
 
-            {/* LAATIKKO 1: TAVOITTEET, OSAAMINEN JA TUOREET OPINNOT */}
             <TavoitteetPaneeli
                 state={state}
                 data={data}
@@ -440,7 +449,6 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
                 globalSignals={state.signals || {}}
             />
 
-            {/* LAATIKKO 2: TYÖMARKKINAVALMIUS JA OSAAMISEN KEHITTÄMINEN */}
             <MarkkinaArvioPaneeli
                 data={data}
                 updateData={updateData}
@@ -452,7 +460,6 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
                 masterState={state}
             />
 
-            {/* LAATIKKO 3: ELÄMÄNTILANNE, PITKITTYNYT TYÖTTÖMYYS JA SOTE-/TUKITARPEET */}
             <ElamantilannePaneeli
                 data={data}
                 updateData={updateData}
@@ -464,7 +471,6 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
                 masterState={state}
             />
 
-            {/* VIRALLINEN KOONTI-IKKUNA + 33 § KERTOMUSGENERAATTORI */}
             <div className="subsection" style={{ marginTop: '3rem', borderTop: '2px solid var(--color-primary)', paddingTop: '1.5rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '0.75rem' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
@@ -503,7 +509,7 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
                             icon={Sparkles}
                             onClick={handleGenerateAiStory}
                             disabled={isGeneratingStory}
-                            style={{ backgroundColor: 'var(--color-ai)', borderColor: 'var(--color-ai)' }}
+                            style={{ backgroundColor: 'var(--color-ai)', borderColor: 'var(--color-ai)', color: '#ffffff' }}
                         >
                             {isGeneratingStory ? 'Muotoillaan...' : 'Muotoile 33 § kertomukseksi (AI)'}
                         </Button>
@@ -529,6 +535,9 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
                     )}
                     {totalPalvelut > 0 && (
                         <Badge variant="success">✓ Palvelut ({totalPalvelut})</Badge>
+                    )}
+                    {hasTyokykyData && (
+                        <Badge variant="warning">✓ Työkyky-osio</Badge>
                     )}
                     {generatorPayload.pitkittynyt_tyottomyys && (
                         <Badge variant="warning">✓ Pitkittynyt työttömyys</Badge>

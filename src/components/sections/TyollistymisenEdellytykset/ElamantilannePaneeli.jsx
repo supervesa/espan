@@ -17,6 +17,17 @@ const isSignalActive = (signals, key) => {
     return false;
 };
 
+const isTyokykyPhraseActive = (masterState, signals, key) => {
+    if (isSignalActive(signals, key)) return true;
+    const tk = masterState?.tyokyky;
+    if (!tk || typeof tk !== 'object') return false;
+    if (tk[key] === true) return true;
+    if (tk.selected?.[key] === true) return true;
+    if (Array.isArray(tk.toimenpiteet) && tk.toimenpiteet.includes(key)) return true;
+    if (Array.isArray(tk.palveluohjaukset) && tk.palveluohjaukset.includes(key)) return true;
+    return false;
+};
+
 const TUKI_SANAKIRJA = {
     'asumistuki': 'asumistukea',
     'toimeentulotuki': 'toimeentulotukea',
@@ -31,26 +42,31 @@ const SOTE_SUPPORT_OPTIONS = [
     {
         key: 'toimenpide_terveystarkastus',
         label: 'Työttömän terveystarkastus',
+        tyokykyAliases: ['toimenpide_terveystarkastus_osallistuminen'],
         sentence: 'Asiakkaan tilanteessa on arvioitu tarpeelliseksi työttömän terveystarkastus.'
     },
     {
         key: 'toimenpide_laakarin_lahete',
         label: 'Lääkärin työkykyarvio / B-lausunto',
+        tyokykyAliases: ['toimenpide_laakarintodistus'],
         sentence: 'Työkyvyn selvittämiseksi on tarve lääkärin työkykyarviolle ja B-lausunnolle.'
     },
     {
         key: 'ohjaus_psykologi',
         label: 'Ammatinvalinta- ja uraohjauspsykologi',
+        tyokykyAliases: [],
         sentence: 'Asiakkaalle on arvioitu hyödylliseksi ohjaus ammatinvalinta- ja uraohjauspsykologille.'
     },
     {
         key: 'tarve_sosiaalipalvelut',
         label: 'Sosiaalipalvelut / Monialainen TYM',
+        tyokykyAliases: [],
         sentence: 'Asiakkaalla on arvioitu tarve sosiaalipalveluille tai monialaiselle palvelutarpeen arvioinnille (TYM).'
     },
     {
         key: 'tyokyky_selvityksessa',
         label: 'Työkyvyn selvittely / kuntoutustarve',
+        tyokykyAliases: ['ohjaus_toimintaterapia', 'toimenpide_terveys_varaus'],
         sentence: 'Asiakkaan työ- ja toimintakyvyn sekä kuntoutustarpeen tarkempi selvittely on tarpeen.'
     }
 ];
@@ -84,12 +100,42 @@ const ElamantilannePaneeli = ({
     const [activeSoteKeys, setActiveSoteKeys] = useState([]);
     const [excludedRehabIds, setExcludedRehabIds] = useState([]);
     const [includeBasicContext, setIncludeBasicContext] = useState(true);
+    const [includeTyokykyKirjaus, setIncludeTyokykyKirjaus] = useState(true);
 
     const elamaPhrases = useMemo(() => dbPhrases.filter((p) => p.grouping_key === 'este_elamantila'), [dbPhrases]);
     const vireillaOptions = useMemo(() => dbPhrases.filter((p) => p.grouping_key === 'etuus_vireilla'), [dbPhrases]);
     const hylattyOptions = useMemo(() => dbPhrases.filter((p) => p.grouping_key === 'etuus_hylatty'), [dbPhrases]);
 
-    // Synkronoidaan elämäntilanteen ja sote-tuen signaalit UI-tägeiksi
+    // === TYÖKYKY-MODUULIN TILAN LUKU ===
+    const tyokykyPaavalinta =
+        masterState['custom-tyokyky_paavalinta'] ||
+        masterState.tyokyky?.tyokyky_paavalinta ||
+        '';
+
+    const isTyokykyAlentunut =
+        tyokykyPaavalinta === 'tyokyky_alentunut' ||
+        isSignalActive(globalSignals, 'TYOKYKY_ALENTUNUT') ||
+        isSignalActive(globalSignals, 'tyokyky_alentunut');
+
+    const isTyokykySelvityksessa =
+        tyokykyPaavalinta === 'tyokyky_selvityksessa' ||
+        isSignalActive(globalSignals, 'TYOKYKY_SELVITYKSESSA') ||
+        isSignalActive(globalSignals, 'tyokyky_selvityksessa');
+
+    const isOmaArvioMatala = isSignalActive(globalSignals, 'tyokyky_oma_arvio_matala');
+
+    const tyokykyLopullinen = (masterState['custom-tyokyky_lopullinen'] || '').trim();
+    const tyokykyLisatieto = (masterState['custom-tyokyky_lisatieto'] || '').trim();
+
+    // Työkyky-osiossa valitut toimenpiteet ja palveluohjaukset
+    const tyokykyToimenpiteet = useMemo(() => {
+        const tkPhrases = dbPhrases.filter(
+            (p) => p.grouping_key === 'tyokyky_toimenpide' || p.grouping_key === 'tyokyky_palveluohjaus'
+        );
+        return tkPhrases.filter((p) => isTyokykyPhraseActive(masterState, globalSignals, p.phrase_key));
+    }, [dbPhrases, masterState, globalSignals]);
+
+    // Synkronoidaan elämäntilanteen ja Työkyky-osion signaalit UI-tägeiksi
     useEffect(() => {
         if (globalSignals && elamaPhrases.length > 0) {
             const imuroidutTags = elamaPhrases
@@ -106,9 +152,20 @@ const ElamantilannePaneeli = ({
         }
     }, [globalSignals, elamaPhrases]);
 
+    // Tunnistaa sekä suorat SOTE-signaalit että Työkyky-osiossa jo valitut vastaavat toimenpiteet
+    const tyokykyCoveredSoteKeys = useMemo(() => {
+        const covered = new Set();
+        SOTE_SUPPORT_OPTIONS.forEach((opt) => {
+            if (opt.tyokykyAliases.some((alias) => isTyokykyPhraseActive(masterState, globalSignals, alias))) {
+                covered.add(opt.key);
+            }
+        });
+        return covered;
+    }, [masterState, globalSignals]);
+
     useEffect(() => {
         const syncedSote = SOTE_SUPPORT_OPTIONS
-            .filter((opt) => isSignalActive(globalSignals, opt.key))
+            .filter((opt) => isSignalActive(globalSignals, opt.key) || tyokykyCoveredSoteKeys.has(opt.key))
             .map((opt) => opt.key);
         if (syncedSote.length > 0) {
             setActiveSoteKeys((prev) => {
@@ -116,9 +173,20 @@ const ElamantilannePaneeli = ({
                 return merged.length === prev.length ? prev : merged;
             });
         }
-    }, [globalSignals]);
+    }, [globalSignals, tyokykyCoveredSoteKeys]);
 
-    // Pitkittynyt työttömyys (>= 12 kk) keskitetty tänne
+    // Välitetään Työkyky-osion kirjaus ja toimenpiteet ylätason dataan AI-generaattoria varten
+    useEffect(() => {
+        updateData('tyokykyKirjaus', includeTyokykyKirjaus ? tyokykyLopullinen : '');
+        updateData('tyokykyLisatieto', includeTyokykyKirjaus ? tyokykyLisatieto : '');
+        updateData(
+            'tyokykyToimenpiteet',
+            tyokykyToimenpiteet.map((p) => p.short_title || p.base_text).filter(Boolean)
+        );
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [includeTyokykyKirjaus, tyokykyLopullinen, tyokykyLisatieto, tyokykyToimenpiteet]);
+
+    // Pitkittynyt työttömyys (>= 12 kk)
     const kestoKk = Number(data.tyottomyydenKestoKk) || 0;
     const onPitkittynyt = Boolean(data.onPitkittynyt);
 
@@ -136,7 +204,7 @@ const ElamantilannePaneeli = ({
         return vuosi ? new Date().getFullYear() - vuosi : null;
     }, [masterState.suunnitelman_perustiedot]);
 
-    // Korjattu perustilanne: erottaa työnhaun muodon ja toimeentuloetuudet toisistaan
+    // Perustilanne: erottaa työnhaun muodon ja toimeentuloetuudet toisistaan
     const basicContextSentences = useMemo(() => {
         const sentences = [];
         const hakeeKokoaikatyota = Object.keys(globalSignals).some(
@@ -190,16 +258,6 @@ const ElamantilannePaneeli = ({
         return sentences;
     }, [globalSignals, asiakasIka, masterState.tyottomyysturva?.answers, dbPhrases]);
 
-    const isTyokykyAlentunut =
-        isSignalActive(globalSignals, 'TYOKYKY_ALENTUNUT') ||
-        isSignalActive(globalSignals, 'tyokyky_alentunut') ||
-        masterState.tyokyky?.tyokyky_paavalinta === 'tyokyky_alentunut';
-
-    const isTyokykySelvityksessa =
-        isSignalActive(globalSignals, 'TYOKYKY_SELVITYKSESSA') ||
-        isSignalActive(globalSignals, 'tyokyky_selvityksessa') ||
-        masterState.tyokyky?.tyokyky_paavalinta === 'tyokyky_selvityksessa';
-
     // Kuntouttavat ja sote-palvelujaksot (services + sessionServices)
     const kuntouttavatPalvelut = useMemo(() => {
         const items = [];
@@ -247,7 +305,6 @@ const ElamantilannePaneeli = ({
         [kuntouttavatPalvelut, excludedRehabIds]
     );
 
-    // Päivitetään rakenteiset tilat ylätason dataan AI-generaattoria varten
     useEffect(() => {
         updateData('kuntouttavatPalvelut', valitutKuntoutusPalvelut);
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -267,7 +324,7 @@ const ElamantilannePaneeli = ({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [vireillaValitut, hylattyValitut]);
 
-    // Automaattisen osiotekstin muodostus (ei ylikirjoita data.notes.box3)
+    // Automaattisen osiotekstin muodostus ilman päällekkäistä toistoa
     const generatedBox3 = useMemo(() => {
         const parts = [];
 
@@ -279,20 +336,32 @@ const ElamantilannePaneeli = ({
             );
         }
 
-        if (isTyokykyAlentunut) {
-            parts.push('Asiakkaalla on todettu osatyökykyisyys tai terveydellisiä rajoitteita.');
-        } else if (isTyokykySelvityksessa) {
-            parts.push('Asiakkaan työkyky on parhaillaan selvityksessä.');
+        // Jos Työkyky-osion tarkempi kirjaus on mukana, se korvaa yleiset vakiolauseet
+        const hasDetailedTyokyky = Boolean(includeTyokykyKirjaus && tyokykyLopullinen);
+
+        if (hasDetailedTyokyky) {
+            parts.push(tyokykyLopullinen);
+        } else {
+            if (isTyokykyAlentunut && isOmaArvioMatala) {
+                parts.push('Asiakkaalla on todettu osatyökykyisyys tai terveydellisiä rajoitteita, ja hän arvioi myös oman työkykynsä matalaksi.');
+            } else if (isTyokykyAlentunut) {
+                parts.push('Asiakkaalla on todettu osatyökykyisyys tai terveydellisiä rajoitteita.');
+            } else if (isTyokykySelvityksessa) {
+                parts.push('Asiakkaan työkyky on parhaillaan selvityksessä.');
+            } else if (isOmaArvioMatala) {
+                parts.push('Asiakas arvioi oman työkykynsä matalaksi.');
+            }
         }
 
         if (activeTags.length > 0) {
             parts.push(buildSentence(activeTags.map((t) => t.frag), 'Työllistymisen edellytyksiin vaikuttavat tällä hetkellä ', '.'));
         }
 
+        // Lisätään vain ne SOTE-lauseet, joita ei ole jo katettu Työkyky-osion kirjauksessa
         SOTE_SUPPORT_OPTIONS.forEach((opt) => {
-            if (activeSoteKeys.includes(opt.key)) {
-                parts.push(opt.sentence);
-            }
+            if (!activeSoteKeys.includes(opt.key)) return;
+            if (hasDetailedTyokyky && tyokykyCoveredSoteKeys.has(opt.key)) return;
+            parts.push(opt.sentence);
         });
 
         vireillaValitut.forEach((item) => {
@@ -319,11 +388,15 @@ const ElamantilannePaneeli = ({
     }, [
         onPitkittynyt,
         kestoKk,
+        includeTyokykyKirjaus,
+        tyokykyLopullinen,
         isTyokykyAlentunut,
         isTyokykySelvityksessa,
+        isOmaArvioMatala,
         activeTags,
         buildSentence,
         activeSoteKeys,
+        tyokykyCoveredSoteKeys,
         vireillaValitut,
         hylattyValitut,
         valitutKuntoutusPalvelut,
@@ -386,6 +459,13 @@ const ElamantilannePaneeli = ({
         setHaistetutSignaalit(sniffText(text, elamaPhrases));
     };
 
+    const hasTyokykyModuleData =
+        isTyokykyAlentunut ||
+        isTyokykySelvityksessa ||
+        isOmaArvioMatala ||
+        Boolean(tyokykyLopullinen) ||
+        tyokykyToimenpiteet.length > 0;
+
     return (
         <div className="panel-gray">
             <h3 className="subsection-title">3. Elämäntilanne, pitkittynyt työttömyys ja sote-/tukitarpeet</h3>
@@ -405,6 +485,46 @@ const ElamantilannePaneeli = ({
                 />
             </div>
 
+            {/* TYÖKYKY-MODUULIN SYNKRONOINTI (ilman toistoa) */}
+            {hasTyokykyModuleData && (
+                <div
+                    className="card-inner-sm"
+                    style={{
+                        marginBottom: '1.25rem',
+                        backgroundColor: '#f8fafc',
+                        border: '1px solid #cbd5e1',
+                        borderRadius: '8px',
+                        padding: '0.85rem 1rem'
+                    }}
+                >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: tyokykyLopullinen ? '0.6rem' : 0 }}>
+                        <Activity size={16} className="text-primary" />
+                        <strong style={{ fontSize: '0.85rem' }}>Työkyky-osiosta tuodut tiedot</strong>
+                        {isTyokykyAlentunut && <Badge variant="warning">Alentunut työkyky</Badge>}
+                        {isTyokykySelvityksessa && <Badge variant="warning">Työkyky selvityksessä</Badge>}
+                        {isOmaArvioMatala && <Badge variant="info">Oma arvio matala (≤ 5/10)</Badge>}
+                        {tyokykyToimenpiteet.map((tp) => (
+                            <Badge key={tp.id} variant="secondary">✓ {tp.short_title}</Badge>
+                        ))}
+                    </div>
+
+                    {tyokykyLopullinen && (
+                        <>
+                            <Checkbox
+                                label="Sisällytä Työkyky-osion lopullinen kirjaus arvioon (korvaa yleisen työkykylauseen toiston välttämiseksi)"
+                                checked={includeTyokykyKirjaus}
+                                onChange={setIncludeTyokykyKirjaus}
+                            />
+                            {includeTyokykyKirjaus && (
+                                <p style={{ fontSize: '0.82rem', color: '#475569', margin: '0.5rem 0 0 1.65rem', whiteSpace: 'pre-wrap' }}>
+                                    {tyokykyLopullinen}
+                                </p>
+                            )}
+                        </>
+                    )}
+                </div>
+            )}
+
             {/* SOSIAALI-, TERVEYS- JA ASIANTUNTIJAPALVELUIDEN TARVE -> POLKU C & LÄHETTEET */}
             <div style={{ marginBottom: '1.5rem' }}>
                 <label className="icon-label" style={{ marginBottom: '0.5rem' }}>
@@ -413,10 +533,11 @@ const ElamantilannePaneeli = ({
                 <div className="chip-container" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                     {SOTE_SUPPORT_OPTIONS.map((opt) => {
                         const isActive = activeSoteKeys.includes(opt.key);
+                        const fromTyokyky = tyokykyCoveredSoteKeys.has(opt.key);
                         return (
                             <div key={opt.key} onClick={() => toggleSoteOption(opt.key)} style={{ cursor: 'pointer' }}>
                                 <Tag type={isActive ? 'warning' : 'primary'}>
-                                    {isActive ? '✓' : '+'} {opt.label}
+                                    {isActive ? '✓' : '+'} {opt.label}{fromTyokyky ? ' (Työkyky-osiosta)' : ''}
                                 </Tag>
                             </div>
                         );
@@ -424,15 +545,7 @@ const ElamantilannePaneeli = ({
                 </div>
             </div>
 
-            {/* TYÖKYKYMODUULIN TILA */}
-            {(isTyokykyAlentunut || isTyokykySelvityksessa) && (
-                <AlertBox type="warning" customStyle={{ marginBottom: '1.25rem' }}>
-                    <strong>Työkykymoduuli:</strong> Asiakkaan työkyky on merkitty{' '}
-                    {isTyokykyAlentunut ? 'alentuneeksi' : 'selvitettäväksi'} (huomioitu automaattisesti 33 § arviossa).
-                </AlertBox>
-            )}
-
-            {/* VIREILLÄ OLEVAT JA HYLÄTYT ETUUSPÄÄTÖKSET (näkyvinä poistettavina tägeinä) */}
+            {/* VIREILLÄ OLEVAT JA HYLÄTYT ETUUSPÄÄTÖKSET */}
             <div className="grid-cols-2" style={{ marginBottom: '1.25rem', gap: '1rem' }}>
                 <div>
                     <label className="icon-label"><Activity size={16} /> Vireillä olevat hakemukset</label>
@@ -535,7 +648,7 @@ const ElamantilannePaneeli = ({
                 </div>
             )}
 
-            {/* PERUSTILANNE JA ETUUDET (yhdellä kytkimellä) */}
+            {/* PERUSTILANNE JA ETUUDET */}
             {basicContextSentences.length > 0 && (
                 <div style={{ marginBottom: '1.25rem', padding: '0.75rem 1rem', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px dashed #cbd5e1' }}>
                     <Checkbox

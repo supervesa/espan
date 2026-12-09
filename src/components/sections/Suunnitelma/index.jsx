@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { supabase } from '../../../utils/supabaseClient';
-import { CheckSquare, AlertTriangle, UserPlus, ClipboardCheck, Plus, RefreshCw } from 'lucide-react';
+import { CheckSquare, UserPlus, ClipboardCheck, FileEdit } from 'lucide-react';
 
 // Kontekstit ja apufunktiot
 import { useSignal } from '../../signals/useSignal';
@@ -13,26 +13,52 @@ import Palveluohjaus from './Palveluohjaus';
 import Tyonhakuprofiili from './Tyonhakuprofiili';
 import SmartSuggestionBox from './SmartSuggestionBox';
 import TapaamiskirjausModal from './TapaamiskirjausModal';
+import LaheteModal from './LaheteModal';
 
 // Yleiset komponentit
 import AlertBox from '../../common/AlertBox';
+import Badge from '../../common/Badge';
 import Checkbox from '../../common/Checkbox';
 import Card from '../../common/Card';
 import SmartTextPreview from '../../common/SmartTextPreview';
 import Accordion from '../../common/Accordion';
 import Button from '../../common/Button';
-import CopyButton from '../../common/CopyButton';
 
-const REFERRAL_ORDER_HEADER = 'ASIANTUNTIJAN KYSYMYS TAI TILAUS PALVELUNTUOTTAJALLE:';
-const REFERRAL_DIVIDER = '----------------------------------------';
-
-const isPsychologistService = (service) => {
-    const text = `${service?.title || ''} ${service?.category || ''}`.toLowerCase();
-    return text.includes('psykolog') || text.includes('ammatinvalin') || text.includes('uraohjau');
+// Polku C / suunnitelmafraasit, joista halutaan avattava lähetepainike
+const PHRASE_REFERRAL_ROLES = {
+    osallistuu_terveystarkastukseen: 'terveys_laakari',
+    hakeutuu_tyokykyarvioon: 'terveys_laakari',
+    tyokyky_haaste: 'terveys_laakari',
+    ohjaus_psykologille: 'psykologi',
+    ohjaus_sosiaalipalvelut_tym: 'sote_tym'
 };
 
-const buildDefaultReferralText = (edellytyksetText) =>
-    `TAUSTATIEDOT JA LÄHTÖTILANNE (33 § ARVIO):\n${REFERRAL_DIVIDER}\n${edellytyksetText}\n\n${REFERRAL_ORDER_HEADER}\n${REFERRAL_DIVIDER}\n`;
+const detectRoleFromText = (title = '', category = '') => {
+    const text = `${title} ${category}`.toLowerCase();
+    if (text.includes('psykolog') || text.includes('ammatinvalin') || text.includes('uraohjau')) {
+        return 'psykologi';
+    }
+    if (
+        text.includes('tervey') ||
+        text.includes('lääkär') ||
+        text.includes('työkyky') ||
+        text.includes('kuntout') ||
+        text.includes('toimintaterap')
+    ) {
+        return 'terveys_laakari';
+    }
+    if (text.includes('sosiaali') || text.includes('tym') || text.includes('typ') || text.includes('monialai')) {
+        return 'sote_tym';
+    }
+    return 'palveluntuottaja';
+};
+
+const mapMetadataTargetToRole = (metaTarget) => {
+    if (metaTarget === 'psykologi') return 'psykologi';
+    if (metaTarget === 'sote' || metaTarget === 'tym') return 'sote_tym';
+    if (metaTarget === 'terveys' || metaTarget === 'laakari') return 'terveys_laakari';
+    return 'palveluntuottaja';
+};
 
 const Suunnitelma = ({ state, actions }) => {
     const DB_SUUNNITELMA = 'd76dd312-1d0d-442e-bc6a-aefea2a655f8';
@@ -47,6 +73,7 @@ const Suunnitelma = ({ state, actions }) => {
     const [loading, setLoading] = useState(true);
     const [loadedServices, setLoadedServices] = useState([]);
     const [isKirjausModalOpen, setIsKirjausModalOpen] = useState(false);
+    const [activeReferralTarget, setActiveReferralTarget] = useState(null);
 
     const rawValinnat = state[UI_KEY];
     const valinnat = useMemo(() => {
@@ -85,6 +112,7 @@ const Suunnitelma = ({ state, actions }) => {
                     lyhenne: p.short_title,
                     ryhma: p.grouping_key,
                     priority: p.priority_score,
+                    metadata: p.metadata || {},
                     triggerit: rawTriggers.filter((t) => t.phrase_id === p.id)
                 }));
                 setDbPhrases(formattedPhrases);
@@ -149,13 +177,49 @@ const Suunnitelma = ({ state, actions }) => {
         [loadedServices, valinnat]
     );
     const hardServices = activeServices.filter((s) => s.hard_service);
-    const referralServices = activeServices.filter((s) => s.requires_referral);
 
     const activePhrases = useMemo(() => {
         const list = dbPhrases.filter((phrase) => valinnat[phrase.id]);
         list.sort((a, b) => (parseInt(b.priority) || 0) - (parseInt(a.priority) || 0));
         return list;
     }, [dbPhrases, valinnat]);
+
+    // Yhdistetty lähetelista: Palveluohjauksen requires_referral + Polku C:n lähetefraasit
+    const referralTargets = useMemo(() => {
+        const targets = [];
+
+        activeServices
+            .filter((s) => s.requires_referral)
+            .forEach((s) => {
+                targets.push({
+                    id: `service_${s.id}`,
+                    refKey: `lahete_${s.id}`,
+                    title: s.title,
+                    sourceLabel: 'Palveluohjaus',
+                    defaultRole: detectRoleFromText(s.title, s.category)
+                });
+            });
+
+        activePhrases.forEach((p) => {
+            const explicitRole = PHRASE_REFERRAL_ROLES[p.id];
+            const metaRole = p.metadata?.referral_target
+                ? mapMetadataTargetToRole(p.metadata.referral_target)
+                : null;
+            const role = explicitRole || metaRole;
+
+            if (role) {
+                targets.push({
+                    id: `phrase_${p.id}`,
+                    refKey: `lahete_phrase_${p.id}`,
+                    title: p.lyhenne || p.id,
+                    sourceLabel: 'Polku C / Toimenpide',
+                    defaultRole: role
+                });
+            }
+        });
+
+        return targets;
+    }, [activeServices, activePhrases]);
 
     const jatkuvatPalvelut = useMemo(
         () => (state.services || []).filter((s) => ['alkanut', 'ohjattu'].includes(s.tila?.toLowerCase())),
@@ -213,33 +277,6 @@ const Suunnitelma = ({ state, actions }) => {
         return groups;
     }, [dbPhrases]);
 
-    // 33 § -arvio lähetteiden pohjaksi (ensisijaisesti uusi lopullinen_33_arvio)
-    const edellytykset33Text = useMemo(() => {
-        const valmis = (state['custom-lopullinen_33_arvio'] || '').trim();
-        if (valmis) return valmis;
-        const vanha = (state['custom-edellytykset'] || '').trim();
-        if (vanha) return vanha;
-        return 'Tietoa ei kirjattu 33 § -osioon.';
-    }, [state['custom-lopullinen_33_arvio'], state['custom-edellytykset']]);
-
-    const handleAppendReferralPhrase = (refKey, currentText, phraseText) => {
-        if (!phraseText || currentText.includes(phraseText)) return;
-        const trimmed = currentText.trimEnd();
-        const updated = `${trimmed}\n- ${phraseText}\n`;
-        actions.onUpdateCustomText(refKey, updated);
-    };
-
-    const handleRefreshReferralBackground = (refKey, currentText) => {
-        const orderIdx = currentText.indexOf(REFERRAL_ORDER_HEADER);
-        if (orderIdx !== -1) {
-            const orderSection = currentText.slice(orderIdx);
-            const updated = `TAUSTATIEDOT JA LÄHTÖTILANNE (33 § ARVIO):\n${REFERRAL_DIVIDER}\n${edellytykset33Text}\n\n${orderSection}`;
-            actions.onUpdateCustomText(refKey, updated);
-        } else {
-            actions.onUpdateCustomText(refKey, buildDefaultReferralText(edellytykset33Text));
-        }
-    };
-
     if (loading) return <div className="section-container">Ladataan suunnitelman fraaseja...</div>;
 
     return (
@@ -273,75 +310,49 @@ const Suunnitelma = ({ state, actions }) => {
                 </div>
             )}
 
-            {referralServices.length > 0 && (
-                <Card variant="info" title="Generoitavat lähetteet ammattilaisille" icon={UserPlus} className="mb-6">
-                    <p style={{ fontSize: '0.875rem', marginBottom: '1rem' }}>
-                        Valitsemasi palvelut vaativat tarkan lähetteen. Järjestelmä on tuonut pohjalle automaattisesti lopullisen 33 § -arvion taustatiedoksi.
+            {/* KOMPAKTI LÄHETE-KESKUS (Avaa napista LaheteModalin) */}
+            {referralTargets.length > 0 && (
+                <Card variant="info" title="Lähetteet ja tilaukset ammattilaisille" icon={UserPlus} className="mb-6">
+                    <p style={{ fontSize: '0.875rem', marginBottom: '1rem', color: 'var(--color-text-secondary)' }}>
+                        Avaa lähete-editori alla olevasta painikkeesta. Modaali tiivistää 33 § -arviosta vain vastaanottajalle olennaiset tiedot.
                     </p>
 
-                    {referralServices.map((s) => {
-                        const refKey = `lahete_${s.id}`;
-                        const defaultText = buildDefaultReferralText(edellytykset33Text);
-                        const currentRefText = state[`custom-${refKey}`] !== undefined ? state[`custom-${refKey}`] : defaultText;
-                        const isPsy = isPsychologistService(s);
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                        {referralTargets.map((target) => {
+                            const hasSavedDraft = Boolean(state[`custom-${target.refKey}`]?.trim());
+                            return (
+                                <div
+                                    key={target.id}
+                                    style={{
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        gap: '0.75rem',
+                                        flexWrap: 'wrap',
+                                        backgroundColor: '#fff',
+                                        border: '1px solid #e2e8f0',
+                                        borderRadius: '8px',
+                                        padding: '0.75rem 1rem'
+                                    }}
+                                >
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                        <strong style={{ color: 'var(--color-text-primary)' }}>{target.title}</strong>
+                                        <Badge variant="secondary">{target.sourceLabel}</Badge>
+                                        {hasSavedDraft && <Badge variant="success">Luonnos tallennettu</Badge>}
+                                    </div>
 
-                        const relevantSnippets = referralPhrases.filter((p) => {
-                            const target = p.metadata?.target || '';
-                            if (isPsy) return target === 'psykologi';
-                            return target !== 'psykologi';
-                        });
-
-                        return (
-                            <div key={s.id} className="card-inner-sm mb-6">
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
-                                    <h4 style={{ margin: 0, color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                        <span>{s.title}</span>
-                                        <span className="tag tag--warning">Tilaus/Lähete</span>
-                                    </h4>
                                     <Button
-                                        variant="ghost"
+                                        variant={hasSavedDraft ? 'secondary' : 'primary'}
                                         size="sm"
-                                        icon={RefreshCw}
-                                        onClick={() => handleRefreshReferralBackground(refKey, currentRefText)}
-                                        title="Päivitä 33 § arvio taustatietoihin säilyttäen tilauskysymykset"
+                                        icon={FileEdit}
+                                        onClick={() => setActiveReferralTarget(target)}
                                     >
-                                        Päivitä 33 § taustatiedot
+                                        {hasSavedDraft ? 'Muokkaa lähetettä' : 'Laadi lähete'}
                                     </Button>
                                 </div>
-
-                                {relevantSnippets.length > 0 && (
-                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginBottom: '0.75rem' }}>
-                                        {relevantSnippets.map((snippet) => {
-                                            const alreadyAdded = currentRefText.includes(snippet.base_text);
-                                            return (
-                                                <Button
-                                                    key={snippet.id}
-                                                    variant={alreadyAdded ? 'outline' : 'secondary'}
-                                                    size="sm"
-                                                    icon={Plus}
-                                                    disabled={alreadyAdded}
-                                                    onClick={() => handleAppendReferralPhrase(refKey, currentRefText, snippet.base_text)}
-                                                >
-                                                    {snippet.short_title}
-                                                </Button>
-                                            );
-                                        })}
-                                    </div>
-                                )}
-
-                                <textarea
-                                    className="text-mono"
-                                    rows="10"
-                                    value={currentRefText}
-                                    onChange={(e) => actions.onUpdateCustomText(refKey, e.target.value)}
-                                />
-
-                                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '0.5rem' }}>
-                                    <CopyButton textToCopy={currentRefText} label="Kopioi lähete" />
-                                </div>
-                            </div>
-                        );
-                    })}
+                            );
+                        })}
+                    </div>
                 </Card>
             )}
 
@@ -416,6 +427,20 @@ const Suunnitelma = ({ state, actions }) => {
                 activeSignals={activeSignals}
                 savedText={savedKirjausText}
                 onSaveText={(newText) => actions.onUpdateCustomText(KIRJAUS_KEY, newText)}
+            />
+
+            <LaheteModal
+                isOpen={Boolean(activeReferralTarget)}
+                onClose={() => setActiveReferralTarget(null)}
+                target={activeReferralTarget}
+                state={state}
+                referralPhrases={referralPhrases}
+                savedText={activeReferralTarget ? (state[`custom-${activeReferralTarget.refKey}`] || '') : ''}
+                onSaveText={(newText) => {
+                    if (activeReferralTarget) {
+                        actions.onUpdateCustomText(activeReferralTarget.refKey, newText);
+                    }
+                }}
             />
         </div>
     );
