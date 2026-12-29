@@ -2,6 +2,7 @@
 
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { supabase } from '../../../utils/supabaseClient';
+import { postNightfright } from '../../../utils/nightfright';
 import {
     UserCircle, Lightbulb, AlertTriangle, CalendarDays,
     CheckCircle, Copy, Check, MessageSquare, Info, Sparkles,
@@ -9,63 +10,12 @@ import {
 } from 'lucide-react';
 import { planData } from '../../../data/planData';
 
-// Common-komponentit
 import Button from '../../common/Button';
 import AlertBox from '../../common/AlertBox';
 import Modal from '../../common/Modal';
 import Accordion from '../../common/Accordion';
 
-const PROFIILI_API_ENDPOINT = 'https://nsg.asuscomm.com/python/tyonhakuprofiili';
 const MAX_TITLE_LEN = 255;
-
-// ==========================================
-// NIGHTFRIGHT-SALAUS (Yhteensopiva Python API:n kanssa)
-// ==========================================
-const base64ToArrayBuffer = (base64) => {
-    const binaryString = window.atob(base64);
-    const bytes = new Uint8Array(binaryString.length);
-    for (let i = 0; i < binaryString.length; i++) {
-        bytes[i] = binaryString.charCodeAt(i);
-    }
-    return bytes.buffer;
-};
-
-const arrayBufferToBase64 = (buffer) => {
-    let binary = '';
-    const bytes = new Uint8Array(buffer);
-    for (let i = 0; i < bytes.byteLength; i++) {
-        binary += String.fromCharCode(bytes[i]);
-    }
-    return window.btoa(binary);
-};
-
-const encryptPayloadNightfright = async (payloadObj, publicKeyPem) => {
-    const data = new TextEncoder().encode(JSON.stringify(payloadObj));
-    const aesKey = await window.crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);
-    const iv = window.crypto.getRandomValues(new Uint8Array(12));
-    const encryptedData = await window.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, data);
-    const exportedAesKey = await window.crypto.subtle.exportKey('raw', aesKey);
-
-    const pemContents = publicKeyPem
-        .replace('-----BEGIN PUBLIC KEY-----', '')
-        .replace('-----END PUBLIC KEY-----', '')
-        .replace(/[\r\n\s]/g, '');
-
-    const rsaPubKey = await window.crypto.subtle.importKey(
-        'spki',
-        base64ToArrayBuffer(pemContents),
-        { name: 'RSA-OAEP', hash: 'SHA-256' },
-        true,
-        ['encrypt']
-    );
-    const encryptedAesKey = await window.crypto.subtle.encrypt({ name: 'RSA-OAEP' }, rsaPubKey, exportedAesKey);
-
-    return {
-        nf_key: arrayBufferToBase64(encryptedAesKey),
-        nf_iv: arrayBufferToBase64(iv),
-        nf_data: arrayBufferToBase64(encryptedData)
-    };
-};
 
 const isSignalActive = (signals, key) => {
     const val = signals?.[key];
@@ -111,12 +61,13 @@ const Tyonhakuprofiili = ({ state, actions }) => {
     const { onUpdateVariable, onSelect, onAddSignal } = actions;
 
     const [phrases, setPhrases] = useState([]);
+    const [profileTraitPhrases, setProfileTraitPhrases] = useState([]);
     const [loading, setLoading] = useState(true);
 
     const selection = state[UI_KEY] || {};
     const isPoikkeus = selection?.avainsana === 'tm_profiili_vapautus';
 
-    // === ÄLYKÄS TUTKA (Korjatut totuusarvotarkistukset) ===
+    // === ÄLYKÄS TUTKA ===
     const signals = state?.signals || {};
 
     const hasLanguageBarrier =
@@ -137,6 +88,7 @@ const Tyonhakuprofiili = ({ state, actions }) => {
     const hasHealthBarrier =
         isSignalActive(signals, 'tyokyky_alentunut') ||
         isSignalActive(signals, 'TYOKYKY_ALENTUNUT') ||
+        state?.['custom-tyokyky_paavalinta'] === 'tyokyky_alentunut' ||
         state?.tyokyky?.tyokyky_paavalinta === 'tyokyky_alentunut';
 
     const thvState = state?.tyonhakuvelvollisuus || {};
@@ -166,13 +118,14 @@ const Tyonhakuprofiili = ({ state, actions }) => {
     // === PROFIILIGENERAATTORIN TILAT ===
     const [genEsco, setGenEsco] = useState('');
     const [genTaidot, setGenTaidot] = useState('');
+    const [genTyotavat, setGenTyotavat] = useState('');
     const [genKoulutus, setGenKoulutus] = useState('');
     const [genLuvat, setGenLuvat] = useState('');
+    const [genLiikkuvuus, setGenLiikkuvuus] = useState('');
     const [genKielitaito, setGenKielitaito] = useState('');
     const [genKokemus, setGenKokemus] = useState('');
     const [genTyyli, setGenTyyli] = useState('mina'); // 'mina' | 'neutraali'
 
-    // Pakolliset Työmarkkinatorin tuloskentät
     const [genOtsikko, setGenOtsikko] = useState('');
     const [genEsittely, setGenEsittely] = useState('');
     const [isGenerating, setIsGenerating] = useState(false);
@@ -187,8 +140,18 @@ const Tyonhakuprofiili = ({ state, actions }) => {
         const fetchData = async () => {
             setLoading(true);
             try {
-                const [phrasesRes, varsRes] = await Promise.all([
+                const [phrasesRes, traitPhrasesRes, varsRes] = await Promise.all([
                     supabase.from('phrases').select('*').eq('grouping_key', 'tyonhakuprofiili').order('priority_score'),
+                    supabase
+                        .from('phrases')
+                        .select('*')
+                        .in('grouping_key', [
+                            'vahvuus_tyotapa',
+                            'tyoskentelymuoto',
+                            'tyoymparisto',
+                            'liikkuminen_tyomatka'
+                        ])
+                        .order('priority_score', { ascending: true }),
                     supabase.from('variables').select('*')
                 ]);
 
@@ -220,7 +183,10 @@ const Tyonhakuprofiili = ({ state, actions }) => {
                     });
                 }
 
-                // Haetaan Puzzlet (Viestipohjat)
+                if (traitPhrasesRes.data) {
+                    setProfileTraitPhrases(traitPhrasesRes.data);
+                }
+
                 const puzzleIds = ['f0000000-0000-0000-0000-000000000001', 'f0000000-0000-0000-0000-000000000002'];
                 const { data: bps } = await supabase
                     .from('puzzle_blueprints')
@@ -257,10 +223,32 @@ const Tyonhakuprofiili = ({ state, actions }) => {
     }, []);
 
     // ==========================================
-    // 2. ÄLYKÄS DATAN POIMINTA SUUNNITELMASTA (Ei ylikirjoita käsin muokattuja)
+    // 2. ÄLYKÄS DATAN POIMINTA SUUNNITELMASTA & 33 §:STÄ
     // ==========================================
-    const pullDataFromState = () => {
-        // A. Ammatit (Pääammatti + Vaihtoehtoiset)
+    const pullTraitsForVoice = (voiceMode) => {
+        const metaField = voiceMode === 'neutraali' ? 'profile_text_neutraali' : 'profile_text_mina';
+
+        // Järjestys: vahvuudet -> työskentelymuoto -> työympäristö (ei koskaan hyvinvointi/liikkuminen puheeksi)
+        const groupOrder = ['vahvuus_tyotapa', 'tyoskentelymuoto', 'tyoymparisto'];
+        const traitLines = [];
+        groupOrder.forEach((groupKey) => {
+            profileTraitPhrases
+                .filter((p) => p.grouping_key === groupKey && isSignalActive(signals, p.phrase_key))
+                .forEach((p) => {
+                    const text = p.metadata?.[metaField] || p.base_text;
+                    if (text) traitLines.push(text);
+                });
+        });
+        setGenTyotavat(traitLines.join(' '));
+
+        const mobilityLines = profileTraitPhrases
+            .filter((p) => p.grouping_key === 'liikkuminen_tyomatka' && isSignalActive(signals, p.phrase_key))
+            .map((p) => p.metadata?.[metaField] || p.base_text)
+            .filter(Boolean);
+        setGenLiikkuvuus(mobilityLines.join(' '));
+    };
+
+    const pullDataFromState = (voiceOverride = genTyyli) => {
         const ammatit = [];
         if (state.asiakas?.tavoiteammatti_esco_nimi) {
             ammatit.push(state.asiakas.tavoiteammatti_esco_nimi);
@@ -276,7 +264,6 @@ const Tyonhakuprofiili = ({ state, actions }) => {
         } catch (e) {}
         setGenEsco(ammatit.join(', '));
 
-        // B. Taidot (ESCO-taidot)
         try {
             const escoTaidot = JSON.parse(state['custom-valitut_esco_taidot'] || '[]');
             if (Array.isArray(escoTaidot)) {
@@ -284,7 +271,6 @@ const Tyonhakuprofiili = ({ state, actions }) => {
             }
         } catch (e) {}
 
-        // C. Koulutus (sessionEducations + fallback custom-koulutus)
         const edus = [];
         if (Array.isArray(state.sessionEducations)) {
             state.sessionEducations.forEach((edu) => {
@@ -303,18 +289,19 @@ const Tyonhakuprofiili = ({ state, actions }) => {
             setGenKoulutus('');
         }
 
-        // D. Kortit ja Luvat (vain aidosti aktiiviset signaalit)
+        // Kortit ja luvat ilman duplikaatteja
         const luvat = [];
         Object.keys(signals).forEach((key) => {
             if (key.startsWith('patevyys_') && isSignalActive(signals, key)) {
                 let name = key.replace('patevyys_', '').replace(/_/g, ' ');
                 name = name.charAt(0).toUpperCase() + name.slice(1);
-                luvat.push(name);
+                if (!luvat.some((l) => l.toLowerCase() === name.toLowerCase())) {
+                    luvat.push(name);
+                }
             }
         });
         setGenLuvat(luvat.join(', '));
 
-        // E. Kielitaito
         const kieliParts = [];
         const manualFi = (state['custom-kielitaso_suomi'] || state['custom-kielitaso'] || '').trim();
         if (manualFi) {
@@ -329,7 +316,6 @@ const Tyonhakuprofiili = ({ state, actions }) => {
         }
         setGenKielitaito(kieliParts.join(', '));
 
-        // F. Työkokemus (poimitaan URA-työhistoria pohjaksi, jos olemassa)
         const rawWork = (state['custom-tyotilanne'] || '').trim();
         if (rawWork) {
             const workPart = rawWork.includes('Työhistoria:')
@@ -339,21 +325,22 @@ const Tyonhakuprofiili = ({ state, actions }) => {
         } else {
             setGenKokemus('');
         }
+
+        pullTraitsForVoice(voiceOverride);
     };
 
     useEffect(() => {
-        if (!hasInitializedPrefill.current) {
+        if (!loading && !hasInitializedPrefill.current) {
             pullDataFromState();
             hasInitializedPrefill.current = true;
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [
-        state.asiakas?.tavoiteammatti_esco_nimi,
-        state['custom-vaihtoehtoiset_ammatit'],
-        state['custom-valitut_esco_taidot'],
-        state.sessionEducations,
-        state['custom-tyotilanne']
-    ]);
+    }, [loading, profileTraitPhrases]);
+
+    const handleTyyliChange = (nextVoice) => {
+        setGenTyyli(nextVoice);
+        pullTraitsForVoice(nextVoice);
+    };
 
     // ==========================================
     // 3. KÄSITTELIJÄT JA MODAALI
@@ -394,56 +381,29 @@ const Tyonhakuprofiili = ({ state, actions }) => {
     };
 
     // ==========================================
-    // 4. NIGHTFRIGHT + PYTHON API + GEMINI (Ei tietokantakirjoituksia)
+    // 4. NIGHTFRIGHT + PYTHON API + GEMINI
     // ==========================================
     const handleGenerateAIPitch = async () => {
         setIsGenerating(true);
         setGenError(null);
 
         try {
-            const publicKeyPem = import.meta.env.VITE_PUBLIC_RSA_KEY;
-            const apiKey = import.meta.env.VITE_PYTHON_API_KEY;
-
-            if (!publicKeyPem) throw new Error('Julkinen RSA-avain puuttuu (VITE_PUBLIC_RSA_KEY).');
-            if (!apiKey) throw new Error('Python API -avain puuttuu (VITE_PYTHON_API_KEY).');
-
-            const rawPayload = {
+            const data = await postNightfright('/python/tyonhakuprofiili', {
                 ammatit: genEsco.trim(),
                 taidot: genTaidot.trim(),
+                tyotavat: genTyotavat.trim(),
                 koulutus: genKoulutus.trim(),
                 luvat: genLuvat.trim(),
+                liikkuvuus: genLiikkuvuus.trim(),
                 kielitaito: genKielitaito.trim(),
                 kokemus: genKokemus.trim(),
                 tyyli: genTyyli
-            };
-
-            const encryptedPayload = await encryptPayloadNightfright(rawPayload, publicKeyPem);
-
-            const response = await fetch(PROFIILI_API_ENDPOINT, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-api-key': apiKey
-                },
-                body: JSON.stringify(encryptedPayload)
             });
 
-            if (!response.ok) {
-                let detail = `Palvelinvirhe (${response.status})`;
-                try {
-                    const errJson = await response.json();
-                    if (errJson?.detail) detail = errJson.detail;
-                } catch {
-                    // Käytetään statuskoodia
-                }
-                throw new Error(detail);
-            }
-
-            const data = await response.json();
-            if (data.otsikko) {
+            if (data?.otsikko) {
                 setGenOtsikko(String(data.otsikko).slice(0, MAX_TITLE_LEN));
             }
-            if (data.osaamisen_kuvailu) {
+            if (data?.osaamisen_kuvailu) {
                 setGenEsittely(String(data.osaamisen_kuvailu));
             }
         } catch (error) {
@@ -470,7 +430,6 @@ const Tyonhakuprofiili = ({ state, actions }) => {
 
     return (
         <section className="section-container">
-            {/* LAKI-INFO */}
             <AlertBox type="info" customStyle={{ marginBottom: '1.5rem', borderLeft: '4px solid var(--color-primary)' }}>
                 <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
                     <Info size={20} className="text-primary" />
@@ -492,7 +451,6 @@ const Tyonhakuprofiili = ({ state, actions }) => {
                 </div>
             </div>
 
-            {/* --- POIKKEUS SOVELTUU --- */}
             {isPoikkeus && (
                 <div className="side-bordered-panel" style={{ borderLeftColor: 'var(--color-warning)', animation: 'fadeIn 0.3s ease' }}>
                     <h3 className="text-lg fw-semibold" style={{ marginBottom: '1rem' }}>Vapautuksen kirjaus</h3>
@@ -514,11 +472,9 @@ const Tyonhakuprofiili = ({ state, actions }) => {
                 </div>
             )}
 
-            {/* --- NORMAALI TILA (Ei poikkeusta) --- */}
             {!isPoikkeus && (
                 <div className="side-bordered-panel" style={{ borderLeftColor: selection?.avainsana === 'tm_profiili_viranomainen_tekee' ? 'var(--color-ai)' : 'var(--color-success)', animation: 'fadeIn 0.3s ease' }}>
 
-                    {/* Älykäs tutka */}
                     {(needsAssistance || isExempt) && (
                         <AlertBox type="warning" customStyle={{ marginBottom: '1.5rem' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 'bold', marginBottom: '0.5rem' }}>
@@ -551,7 +507,6 @@ const Tyonhakuprofiili = ({ state, actions }) => {
                         </label>
                     </div>
 
-                    {/* === SKENAARIO A: ASIAKAS TEKEE (Myyntitila) === */}
                     {selection?.avainsana === 'tm_profiili_asiakas_tekee' && (
                         <div style={{ animation: 'fadeIn 0.3s ease' }}>
                             {asiakasTekeePhrase && (
@@ -605,7 +560,6 @@ const Tyonhakuprofiili = ({ state, actions }) => {
                         </div>
                     )}
 
-                    {/* === SKENAARIO B: VIRANOMAINEN TEKEE (Generaattori) === */}
                     {selection?.avainsana === 'tm_profiili_viranomainen_tekee' && (
                         <div style={{ animation: 'fadeIn 0.3s ease' }}>
                             <AlertBox type="warning" customStyle={{ backgroundColor: 'rgba(227, 74, 74, 0.05)', borderColor: 'rgba(227, 74, 74, 0.2)', marginBottom: '1.5rem' }}>
@@ -623,14 +577,14 @@ const Tyonhakuprofiili = ({ state, actions }) => {
                                         variant="secondary"
                                         size="sm"
                                         icon={RefreshCw}
-                                        onClick={pullDataFromState}
+                                        onClick={() => pullDataFromState(genTyyli)}
                                         disabled={isGenerating}
                                     >
-                                        Päivitä tiedot suunnitelmasta
+                                        Päivitä tiedot suunnitelmasta ja 33 §:stä
                                     </Button>
                                 </div>
                                 <p className="text-sm text-secondary">
-                                    Lähtötiedot on esitäytetty suunnitelmasta. Tiedot salataan Nightfrightilla ennen lähetystä eikä niitä tallenneta tietokantaan.
+                                    Lähtötiedot on poimittu suunnitelmasta ja 33 §:n vahvuuksista (terveys- ja hyvinvointitiedot on suodatettu pois). Tiedot salataan Nightfrightilla eikä niitä tallenneta tietokantaan.
                                 </p>
 
                                 <div className="split-textarea-container" style={{ flexDirection: 'column', gap: '0.9rem', marginTop: '1rem' }}>
@@ -650,9 +604,26 @@ const Tyonhakuprofiili = ({ state, actions }) => {
                                         </div>
                                     </div>
 
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.9rem' }}>
+                                        <div>
+                                            <label className="text-sm fw-semibold block mb-1">Kortit, luvat ja pätevyydet</label>
+                                            <input type="text" className="form-input text-success fw-medium" placeholder="Esim. Työturvallisuuskortti, B-ajokortti" value={genLuvat} onChange={(e) => setGenLuvat(e.target.value)} />
+                                        </div>
+                                        <div>
+                                            <label className="text-sm fw-semibold block mb-1">Liikkuvuus työssäkäyntialueella</label>
+                                            <input type="text" className="form-input" placeholder="Esim. Liikun sujuvasti joukkoliikenteellä" value={genLiikkuvuus} onChange={(e) => setGenLiikkuvuus(e.target.value)} />
+                                        </div>
+                                    </div>
+
                                     <div>
-                                        <label className="text-sm fw-semibold block mb-1">Kortit, luvat ja pätevyydet</label>
-                                        <input type="text" className="form-input text-success fw-medium" placeholder="Esim. Työturvallisuuskortti, B-ajokortti, trukkikortti" value={genLuvat} onChange={(e) => setGenLuvat(e.target.value)} />
+                                        <label className="text-sm fw-semibold block mb-1">Työskentelytavat, vahvuudet ja työympäristö (33 §:stä)</label>
+                                        <textarea
+                                            className="form-input text-sm"
+                                            rows="3"
+                                            value={genTyotavat}
+                                            onChange={(e) => setGenTyotavat(e.target.value)}
+                                            placeholder="Valitut vahvuudet, työskentelymuoto ja työympäristö 33 § -osiosta (tai kirjoita vapaasti)..."
+                                        />
                                     </div>
 
                                     <div>
@@ -665,16 +636,15 @@ const Tyonhakuprofiili = ({ state, actions }) => {
                                         <textarea className="form-input text-sm text-secondary" rows="3" value={genKokemus} onChange={(e) => setGenKokemus(e.target.value)} placeholder="Tiivis kuvaus työkokemuksesta ilman yritysten nimiä..." />
                                     </div>
 
-                                    {/* GENEROINTIPAINIKE JA TYYLIVALINTA */}
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', paddingTop: '0.5rem', borderTop: '1px dashed var(--color-border)' }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.85rem' }}>
                                             <span className="fw-semibold text-secondary">Kirjoitustyyli:</span>
                                             <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', cursor: 'pointer' }}>
-                                                <input type="radio" name="profiili_tyyli" checked={genTyyli === 'mina'} onChange={() => setGenTyyli('mina')} />
+                                                <input type="radio" name="profiili_tyyli" checked={genTyyli === 'mina'} onChange={() => handleTyyliChange('mina')} />
                                                 Minä-muoto
                                             </label>
                                             <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', cursor: 'pointer' }}>
-                                                <input type="radio" name="profiili_tyyli" checked={genTyyli === 'neutraali'} onChange={() => setGenTyyli('neutraali')} />
+                                                <input type="radio" name="profiili_tyyli" checked={genTyyli === 'neutraali'} onChange={() => handleTyyliChange('neutraali')} />
                                                 Neutraali (3. persoona)
                                             </label>
                                         </div>
@@ -685,7 +655,7 @@ const Tyonhakuprofiili = ({ state, actions }) => {
                                             onClick={handleGenerateAIPitch}
                                             disabled={isGenerating}
                                             icon={isGenerating ? Loader2 : Sparkles}
-                                            style={{ backgroundColor: 'var(--color-ai)', borderColor: 'var(--color-ai)' }}
+                                            style={{ backgroundColor: 'var(--color-ai)', borderColor: 'var(--color-ai)', color: '#ffffff' }}
                                         >
                                             {isGenerating ? 'Luodaan profiilia...' : 'Generoi otsikko ja kuvailu'}
                                         </Button>
@@ -697,7 +667,6 @@ const Tyonhakuprofiili = ({ state, actions }) => {
                                         </AlertBox>
                                     )}
 
-                                    {/* PAKOLLINEN KENTTÄ 1: OTSIKKO (MAX 255) */}
                                     <div style={{ marginTop: '0.25rem' }}>
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem', gap: '0.5rem' }}>
                                             <label className="text-sm fw-semibold text-ai" style={{ margin: 0 }}>
@@ -735,7 +704,6 @@ const Tyonhakuprofiili = ({ state, actions }) => {
                                         />
                                     </div>
 
-                                    {/* PAKOLLINEN KENTTÄ 2: OSAAMISEN KUVAILU */}
                                     <div>
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem', gap: '0.5rem' }}>
                                             <label className="text-sm fw-semibold text-ai" style={{ margin: 0 }}>
@@ -762,7 +730,6 @@ const Tyonhakuprofiili = ({ state, actions }) => {
                                     </div>
                                 </div>
 
-                                {/* Valmis kopioitava kokonaisuus (selkoteksti ilman markdownia) */}
                                 {valmisProfiiliTeksti && (
                                     <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px dashed var(--color-border)', display: 'flex', justifyContent: 'flex-end' }}>
                                         <Button
@@ -776,7 +743,6 @@ const Tyonhakuprofiili = ({ state, actions }) => {
                                 )}
                             </div>
 
-                            {/* Jälkimarkkinointi (Ilmoitus) */}
                             <div className="ai-workspace" style={{ marginTop: '1.5rem', backgroundColor: '#f0fdf4', borderColor: '#bbf7d0' }}>
                                 <h4 className="icon-label text-success"><Send size={18} /> Asiakasviestintä (Jälkimarkkinointi)</h4>
                                 <p className="text-sm text-secondary mb-4">Kun olet julkaissut profiilin, muista lähettää lakisääteinen ilmoitus asiakkaalle.</p>
@@ -804,7 +770,6 @@ const Tyonhakuprofiili = ({ state, actions }) => {
                 </div>
             )}
 
-            {/* ÄLYKÄS POP-UP MODAALI */}
             <Modal
                 isOpen={modalData.isOpen}
                 onClose={() => setModalData({ isOpen: false, type: '', title: '', actionText: '', signalKey: '' })}

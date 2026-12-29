@@ -1,7 +1,7 @@
 // --- src/components/sections/TyollistymisenEdellytykset/MarkkinaArvioPaneeli.jsx ---
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { Briefcase, Globe } from 'lucide-react';
+import { Briefcase, Globe, Car } from 'lucide-react';
 import Checkbox from '../../common/Checkbox';
 import OptionGroup from '../../common/OptionGroup';
 import AlertBox from '../../common/AlertBox';
@@ -60,6 +60,17 @@ const toPartitiveOrAdessive = (label) => {
     return `palvelulla (${label})`;
 };
 
+const polishMarkkinaArvioGrammar = (text) => {
+    if (!text) return '';
+    return text
+        .replace(/avoimille markkinoille/gi, 'avoimille työmarkkinoille')
+        .replace(/\barvioidaan erinomaiset\b/gi, 'arvioidaan erinomaisiksi')
+        .replace(/\barvioidaan kohtalaiset\b/gi, 'arvioidaan kohtalaisiksi')
+        .replace(/\barvioidaan heikot\b/gi, 'arvioidaan heikoiksi')
+        .replace(/Työllistymistä haastaa lisäksi\.?\s*$/i, '')
+        .trim();
+};
+
 const MarkkinaArvioPaneeli = ({
     data,
     updateData,
@@ -73,11 +84,12 @@ const MarkkinaArvioPaneeli = ({
     const { buildMarkkinaArvioText } = useSmartText();
 
     const [activeTags, setActiveTags] = useState([]);
+    const [activeMobilityKeys, setActiveMobilityKeys] = useState([]);
     const [excludedServiceIds, setExcludedServiceIds] = useState([]);
 
     const markkinaPhrases = useMemo(() => dbPhrases.filter((p) => p.grouping_key === 'este_markkina'), [dbPhrases]);
+    const mobilityPhrases = useMemo(() => dbPhrases.filter((p) => p.grouping_key === 'liikkuminen_tyomatka'), [dbPhrases]);
 
-    // Synkronoidaan imurin asettamat markkinaesteet UI-tägeiksi
     useEffect(() => {
         if (globalSignals && markkinaPhrases.length > 0) {
             const imuroidutTags = markkinaPhrases
@@ -94,7 +106,32 @@ const MarkkinaArvioPaneeli = ({
         }
     }, [globalSignals, markkinaPhrases]);
 
-    // Kielitaitotutka (kattaa A-tasot, tulkin, kielitaidon puutteen ja käsin syötetyn tason)
+    useEffect(() => {
+        if (globalSignals && mobilityPhrases.length > 0) {
+            const synced = mobilityPhrases
+                .filter((p) => isSignalActive(globalSignals, p.phrase_key))
+                .map((p) => p.phrase_key);
+            if (synced.length > 0) {
+                setActiveMobilityKeys((prev) => {
+                    const merged = Array.from(new Set([...prev, ...synced]));
+                    return merged.length === prev.length ? prev : merged;
+                });
+            }
+        }
+    }, [globalSignals, mobilityPhrases]);
+
+    useEffect(() => {
+        const selectedMobility = mobilityPhrases
+            .filter((p) => activeMobilityKeys.includes(p.phrase_key))
+            .map((p) => p.base_text);
+        updateData('tyomatkaLiikkuminen', selectedMobility);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeMobilityKeys, mobilityPhrases]);
+
+    const hasMobilityConflict =
+        activeMobilityKeys.includes('liikkuminen_oma_auto') &&
+        activeTags.some((t) => t.id === 'ESTE_LIIKKUVUUS');
+
     const languageInfo = useMemo(() => {
         const heikkoKieliAvain = Object.keys(globalSignals).find(
             (key) => /^language_fi_a[12]/i.test(key) && isSignalActive(globalSignals, key)
@@ -122,7 +159,6 @@ const MarkkinaArvioPaneeli = ({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [languageInfo.isHeikko]);
 
-    // Yhdistetään osaamista kehittävät palvelut (state.services + state.sessionServices)
     const osaamisPalvelut = useMemo(() => {
         const items = [];
         (masterState.services || []).forEach((s, idx) => {
@@ -168,29 +204,30 @@ const MarkkinaArvioPaneeli = ({
         [osaamisPalvelut, excludedServiceIds]
     );
 
-    // Päivitetään valitut osaamispalvelut ylätason dataan AI-generaattoria varten
     useEffect(() => {
         updateData('osaamisenPalvelut', valitutOsaamisPalvelut);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [valitutOsaamisPalvelut]);
 
-    // Automaattisen osiotekstin muodostus (ei ylikirjoita data.notes.box2)
     const generatedBox2 = useMemo(() => {
         const tagFragments = activeTags.map((t) => t.frag);
         const parts = [];
 
-        // Pitkittyneisyys siirretty Laatikko 3:een -> välitetään false tähän lausegeneraattoriin
-        const baseArvio = buildMarkkinaArvioText(
+        const rawArvio = buildMarkkinaArvioText(
             false,
             data.mahdollisuudet?.label,
             tagFragments
-        )
-            .replace(/Työllistymistä haastaa lisäksi\.?\s*$/i, '')
-            .trim();
+        );
+        const baseArvio = polishMarkkinaArvioGrammar(rawArvio);
 
         if (baseArvio) parts.push(baseArvio);
 
-        // Osaamista kehittäneet palvelut
+        mobilityPhrases
+            .filter((p) => activeMobilityKeys.includes(p.phrase_key))
+            .forEach((p) => {
+                if (p.base_text) parts.push(p.base_text);
+            });
+
         if (valitutOsaamisPalvelut.length > 0) {
             const ongoing = valitutOsaamisPalvelut.filter(isOngoingService);
             const past = valitutOsaamisPalvelut.filter((p) => !isOngoingService(p));
@@ -210,7 +247,15 @@ const MarkkinaArvioPaneeli = ({
         }
 
         return parts.join(' ').trim();
-    }, [activeTags, buildMarkkinaArvioText, data.mahdollisuudet, valitutOsaamisPalvelut, data.includeLanguageWarning]);
+    }, [
+        activeTags,
+        buildMarkkinaArvioText,
+        data.mahdollisuudet,
+        mobilityPhrases,
+        activeMobilityKeys,
+        valitutOsaamisPalvelut,
+        data.includeLanguageWarning
+    ]);
 
     useEffect(() => {
         if (data.autoText?.box2 !== generatedBox2) {
@@ -231,6 +276,15 @@ const MarkkinaArvioPaneeli = ({
             ? activeTags.filter((t) => t.id !== phraseKey)
             : [...activeTags, { id: phraseKey, frag: baseText }];
         setActiveTags(newTags);
+        if (actions?.setSignal) actions.setSignal(phraseKey, !exists);
+    };
+
+    const toggleMobility = (phraseKey) => {
+        const exists = activeMobilityKeys.includes(phraseKey);
+        const next = exists
+            ? activeMobilityKeys.filter((k) => k !== phraseKey)
+            : [...activeMobilityKeys, phraseKey];
+        setActiveMobilityKeys(next);
         if (actions?.setSignal) actions.setSignal(phraseKey, !exists);
     };
 
@@ -279,7 +333,7 @@ const MarkkinaArvioPaneeli = ({
                 onChange={(opt) => updateData('mahdollisuudet', opt)}
             />
 
-            {/* OSAAMISTA KEHITTÄVÄT PALVELUT (TV-koulutus, työkokeilu, palkkatuki, valmennukset) */}
+            {/* OSAAMISTA KEHITTÄVÄT PALVELUT */}
             {osaamisPalvelut.length > 0 && (
                 <div
                     className="card-inner-sm"
@@ -331,6 +385,33 @@ const MarkkinaArvioPaneeli = ({
                 </div>
             )}
 
+            {/* TYÖMATKALIIKKUMINEN JA ALUEELLINEN LIIKKUVUUS */}
+            {mobilityPhrases.length > 0 && (
+                <div style={{ marginTop: '1.25rem' }}>
+                    <label className="icon-label" style={{ marginBottom: '0.45rem' }}>
+                        <Car size={15} className="text-primary" /> Työmatkaliikkuminen ja alueellinen liikkuvuus (siirtyy myös työnhakuprofiiliin)
+                    </label>
+                    <div className="chip-container" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        {mobilityPhrases.map((phrase) => {
+                            const isActive = activeMobilityKeys.includes(phrase.phrase_key);
+                            return (
+                                <div key={phrase.phrase_key} onClick={() => toggleMobility(phrase.phrase_key)} style={{ cursor: 'pointer' }}>
+                                    <Tag type={isActive ? 'success' : 'primary'}>
+                                        {isActive ? '✓' : '+'} {phrase.short_title}
+                                    </Tag>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
+
+            {hasMobilityConflict && (
+                <AlertBox type="warning" customStyle={{ marginTop: '0.85rem' }}>
+                    <strong>Ristiriitainen valinta:</strong> Oma auto käytössä ja rajoittunut alueellinen liikkuvuus ovat molemmat valittuina. Tarkista kumpi kuvaa asiakkaan tilannetta paremmin.
+                </AlertBox>
+            )}
+
             <label className="stat-label" style={{ marginTop: '1.25rem' }}>Markkinaesteet (Älypalkki)</label>
             <div className="chip-container" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
                 {markkinaPhrases.map((phrase) => {
@@ -346,7 +427,6 @@ const MarkkinaArvioPaneeli = ({
                 })}
             </div>
 
-            {/* ESIKATSELU VALINNOISTA */}
             {generatedBox2 && (
                 <div style={{ marginBottom: '0.9rem', padding: '0.75rem 0.9rem', backgroundColor: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0', fontSize: '0.85rem', color: '#334155', lineHeight: '1.5' }}>
                     <span style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', color: '#64748b', marginBottom: '0.25rem' }}>

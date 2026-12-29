@@ -16,6 +16,19 @@ import Badge from '../../common/Badge';
 import Button from '../../common/Button';
 import CopyButton from '../../common/CopyButton';
 
+const STRUCTURED_GROUPING_KEYS = new Set([
+    'tyokyky_toimenpide',
+    'tyokyky_palveluohjaus',
+    'vahvuus_tyotapa',
+    'tyoskentelymuoto',
+    'tyoymparisto',
+    'liikkuminen_tyomatka',
+    'liikkuminen_hyvinvointi',
+    'etuus_vireilla',
+    'etuus_hylatty',
+    'muut_tuet'
+]);
+
 const isSignalActive = (signals, key) => {
     const val = signals?.[key];
     if (val === true) return true;
@@ -71,6 +84,13 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
         tyokykyKirjaus: '',
         tyokykyLisatieto: '',
         tyokykyToimenpiteet: [],
+        tyotavat: [],
+        tyojarjestelyHuomiot: [],
+        includeTyojarjestelyInBox3: false,
+        tyoskentelymuoto: '',
+        tyoymparisto: '',
+        tyomatkaLiikkuminen: [],
+        hyvinvointiLiikkuminen: [],
         autoText: { box1: '', box2: '', box3: '' },
         notes: { box1: '', box2: '', box3: '' }
     });
@@ -120,7 +140,12 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
                         'etuus_hylatty',
                         'muut_tuet',
                         'tyokyky_toimenpide',
-                        'tyokyky_palveluohjaus'
+                        'tyokyky_palveluohjaus',
+                        'vahvuus_tyotapa',
+                        'tyoskentelymuoto',
+                        'tyoymparisto',
+                        'liikkuminen_tyomatka',
+                        'liikkuminen_hyvinvointi'
                     ])
                     .order('priority_score', { ascending: true });
 
@@ -262,7 +287,7 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
             digitaidot = 'Puutteelliset digitaidot tai puuttuva vahva tunnistautuminen';
         }
 
-        // Työkyky-osio (luetaan oikea avain custom-tyokyky_paavalinta + oma arvio)
+        // Työkyky-osio (oikea avain custom-tyokyky_paavalinta + oma arvio)
         const tkPaavalinta =
             state['custom-tyokyky_paavalinta'] ||
             state.tyokyky?.tyokyky_paavalinta ||
@@ -316,7 +341,7 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
         const aktiivisetHuomiot = phrases
             .filter(
                 (p) =>
-                    !['tyokyky_toimenpide', 'tyokyky_palveluohjaus'].includes(p.grouping_key) &&
+                    !STRUCTURED_GROUPING_KEYS.has(p.grouping_key) &&
                     isSignalActive(signals, p.phrase_key)
             )
             .map((p) => p.short_title || p.base_text)
@@ -337,6 +362,9 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
                     : '',
             vaihtoehtoiset_ammatit: vaihtoehtoisetAmmatit,
             esco_taidot: escoTaidot,
+            tyotavat: data.tyotavat || [],
+            tyoskentelymuoto: data.tyoskentelymuoto || '',
+            tyoymparisto: data.tyoymparisto || '',
             koulutukset,
             tuore_tutkinto: data.tuoreTutkinto || '',
             keskeytyneet_opinnot: Boolean(data.keskeytyneetOpinnot),
@@ -346,6 +374,7 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
             markkina_arvio: data.mahdollisuudet?.label || '',
             kielitaito: kieliParts.join(', '),
             kielimuuri_arvioon: Boolean(data.includeLanguageWarning),
+            tyomatka_liikkuminen: data.tyomatkaLiikkuminen || [],
             tyottomyyden_kesto_kk: data.tyottomyydenKestoKk || null,
             pitkittynyt_tyottomyys: Boolean(data.onPitkittynyt),
             nuorisotakuu,
@@ -353,6 +382,8 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
             tyokyky_kirjaus: data.tyokykyKirjaus || '',
             tyokyky_lisatieto: data.tyokykyLisatieto || '',
             tyokyky_toimenpiteet: data.tyokykyToimenpiteet || [],
+            hyvinvointi_liikkuminen: data.hyvinvointiLiikkuminen || [],
+            tyojarjestely_huomiot: data.includeTyojarjestelyInBox3 ? (data.tyojarjestelyHuomiot || []) : [],
             tyonhaku_muoto: tyonhakuMuoto,
             etuudet,
             vireilla_etuudet: data.vireillaEtuudet || [],
@@ -416,6 +447,11 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
         generatorPayload.tyokyky ||
         generatorPayload.tyokyky_kirjaus ||
         generatorPayload.tyokyky_toimenpiteet.length > 0
+    );
+    const hasTyotavatData = Boolean(
+        generatorPayload.tyotavat.length > 0 ||
+        generatorPayload.tyoskentelymuoto ||
+        generatorPayload.tyoymparisto
     );
 
     return (
@@ -524,9 +560,15 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
                     {generatorPayload.tuore_tutkinto && (
                         <Badge variant="success">✓ Tuore tutkinto (&lt; 2 v)</Badge>
                     )}
+                    {hasTyotavatData && (
+                        <Badge variant="success">✓ Työskentelytavat</Badge>
+                    )}
                     <Badge variant={generatorPayload.markkina_arvio ? 'success' : 'warning'}>
                         {generatorPayload.markkina_arvio ? `✓ Markkina-arvio: ${generatorPayload.markkina_arvio}` : '⚠ Markkina-arvio puuttuu'}
                     </Badge>
+                    {generatorPayload.tyomatka_liikkuminen.length > 0 && (
+                        <Badge variant="success">✓ Liikkuvuus</Badge>
+                    )}
                     {generatorPayload.tyohistoria && (
                         <Badge variant="success">✓ Työhistoria</Badge>
                     )}
@@ -538,6 +580,9 @@ const TyollistymisenEdellytykset = ({ state, actions }) => {
                     )}
                     {hasTyokykyData && (
                         <Badge variant="warning">✓ Työkyky-osio</Badge>
+                    )}
+                    {generatorPayload.hyvinvointi_liikkuminen.length > 0 && (
+                        <Badge variant="info">✓ Liikkuminen puheeksi</Badge>
                     )}
                     {generatorPayload.pitkittynyt_tyottomyys && (
                         <Badge variant="warning">✓ Pitkittynyt työttömyys</Badge>

@@ -1,7 +1,7 @@
 // --- src/components/sections/TyollistymisenEdellytykset/TavoitteetPaneeli.jsx ---
 
-import React, { useState, useEffect, useMemo } from 'react';
-import { GraduationCap, Compass } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { GraduationCap, Compass, Sparkles, Users, Sun } from 'lucide-react';
 import Tag from '../../common/Tag';
 import OptionGroup from '../../common/OptionGroup';
 import Checkbox from '../../common/Checkbox';
@@ -42,14 +42,22 @@ const TavoitteetPaneeli = ({
 }) => {
     const { buildSentence } = useSmartText();
     const [activeTags, setActiveTags] = useState([]);
+    const [activeTyotapaKeys, setActiveTyotapaKeys] = useState([]);
+    const [activeTyomuotoKey, setActiveTyomuotoKey] = useState('');
+    const [activeTyoymparistoKey, setActiveTyoymparistoKey] = useState('');
     const [includeRecentEdu, setIncludeRecentEdu] = useState(false);
     const [includeAbortedEdu, setIncludeAbortedEdu] = useState(false);
     const [hasAutoCheckedEdu, setHasAutoCheckedEdu] = useState(false);
 
+    const lastSyncedTyomuotoRef = useRef('');
+    const lastSyncedTyoymparistoRef = useRef('');
+
     const hakuPhrases = useMemo(() => dbPhrases.filter((p) => p.grouping_key === 'vahvuus_haku'), [dbPhrases]);
     const estePhrases = useMemo(() => dbPhrases.filter((p) => p.grouping_key === 'este_haku'), [dbPhrases]);
+    const tyotapaPhrases = useMemo(() => dbPhrases.filter((p) => p.grouping_key === 'vahvuus_tyotapa'), [dbPhrases]);
+    const tyomuotoPhrases = useMemo(() => dbPhrases.filter((p) => p.grouping_key === 'tyoskentelymuoto'), [dbPhrases]);
+    const tyoymparistoPhrases = useMemo(() => dbPhrases.filter((p) => p.grouping_key === 'tyoymparisto'), [dbPhrases]);
 
-    // Korjattu aktiivisten signaalien luku (tarkistaa totuusarvon, ei vain avaimen olemassaoloa)
     const onYrittajyysKiinnostus = useMemo(
         () =>
             Object.keys(globalSignals).some(
@@ -111,7 +119,6 @@ const TavoitteetPaneeli = ({
             }
         });
 
-        // Fallback custom-koulutus -kenttään jos sessionEducations on tyhjä
         if (recent.length === 0 && state?.['custom-koulutus']) {
             const rawKoulutus = String(state['custom-koulutus']).trim();
             const year = extractLatestYear(rawKoulutus);
@@ -123,7 +130,6 @@ const TavoitteetPaneeli = ({
         return { recent, aborted };
     }, [state?.sessionEducations, state?.['custom-koulutus']]);
 
-    // Esivalitaan tuore tutkinto / keskeytyneet opinnot automaattisesti kerran kun data löytyy
     useEffect(() => {
         if (!hasAutoCheckedEdu && (educationInsights.recent.length > 0 || educationInsights.aborted.length > 0)) {
             if (educationInsights.recent.length > 0) {
@@ -139,7 +145,6 @@ const TavoitteetPaneeli = ({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [educationInsights, hasAutoCheckedEdu]);
 
-    // Päivitetään koulutushavainnot ylätason dataan AI-generaattoria varten
     useEffect(() => {
         const recentSummary = includeRecentEdu && educationInsights.recent.length > 0
             ? educationInsights.recent.map((r) => `${r.tutkinto} (${r.year})`).join(', ')
@@ -153,7 +158,6 @@ const TavoitteetPaneeli = ({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [includeRecentEdu, includeAbortedEdu, educationInsights]);
 
-    // Synkronoidaan imurin asettamat signaalit UI-tägeiksi
     useEffect(() => {
         const allTargetPhrases = [...hakuPhrases, ...estePhrases];
         if (globalSignals && allTargetPhrases.length > 0) {
@@ -171,11 +175,70 @@ const TavoitteetPaneeli = ({
         }
     }, [globalSignals, hakuPhrases, estePhrases]);
 
-    // Automaattisen osiotekstin muodostus (ei koskaan ylikirjoita data.notes.box1 -kenttää)
+    useEffect(() => {
+        if (globalSignals && tyotapaPhrases.length > 0) {
+            const synced = tyotapaPhrases
+                .filter((p) => isSignalActive(globalSignals, p.phrase_key))
+                .map((p) => p.phrase_key);
+            if (synced.length > 0) {
+                setActiveTyotapaKeys((prev) => {
+                    const merged = Array.from(new Set([...prev, ...synced]));
+                    return merged.length === prev.length ? prev : merged;
+                });
+            }
+        }
+    }, [globalSignals, tyotapaPhrases]);
+
+    useEffect(() => {
+        if (globalSignals && tyomuotoPhrases.length > 0) {
+            const found = tyomuotoPhrases.find((p) => isSignalActive(globalSignals, p.phrase_key));
+            const nextKey = found ? found.phrase_key : '';
+            if (nextKey !== lastSyncedTyomuotoRef.current) {
+                lastSyncedTyomuotoRef.current = nextKey;
+                setActiveTyomuotoKey(nextKey);
+            }
+        }
+    }, [globalSignals, tyomuotoPhrases]);
+
+    useEffect(() => {
+        if (globalSignals && tyoymparistoPhrases.length > 0) {
+            const found = tyoymparistoPhrases.find((p) => isSignalActive(globalSignals, p.phrase_key));
+            const nextKey = found ? found.phrase_key : '';
+            if (nextKey !== lastSyncedTyoymparistoRef.current) {
+                lastSyncedTyoymparistoRef.current = nextKey;
+                setActiveTyoymparistoKey(nextKey);
+            }
+        }
+    }, [globalSignals, tyoymparistoPhrases]);
+
+    useEffect(() => {
+        const selectedTexts = tyotapaPhrases
+            .filter((p) => activeTyotapaKeys.includes(p.phrase_key))
+            .map((p) => p.base_text);
+        const workArrangementNotes = tyotapaPhrases
+            .filter((p) => activeTyotapaKeys.includes(p.phrase_key) && p.metadata?.work_arrangement_note)
+            .map((p) => p.metadata.work_arrangement_note);
+
+        updateData('tyotavat', selectedTexts);
+        updateData('tyojarjestelyHuomiot', workArrangementNotes);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeTyotapaKeys, tyotapaPhrases]);
+
+    useEffect(() => {
+        const selectedPhrase = tyomuotoPhrases.find((p) => p.phrase_key === activeTyomuotoKey);
+        updateData('tyoskentelymuoto', selectedPhrase ? selectedPhrase.base_text : '');
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeTyomuotoKey, tyomuotoPhrases]);
+
+    useEffect(() => {
+        const selectedPhrase = tyoymparistoPhrases.find((p) => p.phrase_key === activeTyoymparistoKey);
+        updateData('tyoymparisto', selectedPhrase ? selectedPhrase.base_text : '');
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeTyoymparistoKey, tyoymparistoPhrases]);
+
     const generatedBox1 = useMemo(() => {
         const sentences = [];
 
-        // 1. Ensisijainen suunta
         const suuntaId = data.ensisijainenSuunta?.id;
         if (suuntaId === 'avoimet_markkinat') {
             sentences.push(
@@ -193,7 +256,6 @@ const TavoitteetPaneeli = ({
             sentences.push('Asiakas on ilmaissut kiinnostusta yrittäjyyteen.');
         }
 
-        // 2. Finesco-ala ja ESCO-ammatti
         const escoNimi = state?.asiakas?.tavoiteammatti_esco_nimi;
         const finescoAla = state?.asiakas?.tavoiteammatti_finesco_ala;
 
@@ -205,7 +267,6 @@ const TavoitteetPaneeli = ({
             sentences.push(`Tavoitealana on ${finescoAla.toLowerCase()}.`);
         }
 
-        // 3. Vaihtoehtoiset ammatit
         if (vaihtoehtoisetAlat.length > 0) {
             const alatNimet = vaihtoehtoisetAlat
                 .map((a) => (typeof a === 'string' ? a : a?.nimi))
@@ -216,7 +277,6 @@ const TavoitteetPaneeli = ({
             }
         }
 
-        // 4. Tuoreet ja keskeytyneet opinnot
         if (includeRecentEdu && educationInsights.recent.length > 0) {
             const titles = educationInsights.recent.map((r) => `${r.tutkinto} (${r.year})`).join(', ');
             sentences.push(`Asiakkaalla on kahden vuoden sisällä suoritettu tutkinto: ${titles}.`);
@@ -225,12 +285,26 @@ const TavoitteetPaneeli = ({
             sentences.push('Taustalla on keskeytyneitä opintoja, joiden täydentämismahdollisuuksia voidaan arvioida osana suunnitelmaa.');
         }
 
-        // 5. ESCO-taidot
         if (valitutEscoTaidot.length > 0) {
-            sentences.push(buildSentence(valitutEscoTaidot, 'Ammatillisena ydinosaamisena on ', '.'));
+            sentences.push(`Ammatilliseen ydinosaamiseen kuuluu esimerkiksi: ${valitutEscoTaidot.join(', ')}.`);
         }
 
-        // 6. Hakukanavat ja työnhaun haasteet
+        tyotapaPhrases
+            .filter((p) => activeTyotapaKeys.includes(p.phrase_key))
+            .forEach((p) => {
+                if (p.base_text) sentences.push(p.base_text);
+            });
+
+        const activeTyomuoto = tyomuotoPhrases.find((p) => p.phrase_key === activeTyomuotoKey);
+        if (activeTyomuoto?.base_text) {
+            sentences.push(activeTyomuoto.base_text);
+        }
+
+        const activeTyoymparisto = tyoymparistoPhrases.find((p) => p.phrase_key === activeTyoymparistoKey);
+        if (activeTyoymparisto?.base_text) {
+            sentences.push(activeTyoymparisto.base_text);
+        }
+
         const activeVahvuudet = activeTags
             .filter((t) => hakuPhrases.some((p) => p.phrase_key === t.id))
             .map((t) => t.frag);
@@ -245,7 +319,6 @@ const TavoitteetPaneeli = ({
             sentences.push(buildSentence(activeEsteet, 'Omatoimista työnhakua haastaa tällä hetkellä ', '.'));
         }
 
-        // 7. Digitaidot (keskitetty tähän laatikkoon)
         if (onHyvatDigitaidot) {
             sentences.push('Asiakkaalla on valmiudet sähköiseen asiointiin ja itsenäiseen tiedonhakuun digitaalisissa kanavissa.');
         } else if (onHeikotDigitaidot) {
@@ -263,6 +336,12 @@ const TavoitteetPaneeli = ({
         includeAbortedEdu,
         educationInsights,
         valitutEscoTaidot,
+        tyotapaPhrases,
+        activeTyotapaKeys,
+        tyomuotoPhrases,
+        activeTyomuotoKey,
+        tyoymparistoPhrases,
+        activeTyoymparistoKey,
         activeTags,
         hakuPhrases,
         estePhrases,
@@ -302,6 +381,37 @@ const TavoitteetPaneeli = ({
             : [...activeTags, { id: phraseKey, frag: baseText }];
         setActiveTags(newTags);
         if (actions?.setSignal) actions.setSignal(phraseKey, !exists);
+    };
+
+    const toggleTyotapa = (phraseKey) => {
+        const exists = activeTyotapaKeys.includes(phraseKey);
+        const next = exists
+            ? activeTyotapaKeys.filter((k) => k !== phraseKey)
+            : [...activeTyotapaKeys, phraseKey];
+        setActiveTyotapaKeys(next);
+        if (actions?.setSignal) actions.setSignal(phraseKey, !exists);
+    };
+
+    const selectTyomuoto = (phraseKey) => {
+        const nextKey = activeTyomuotoKey === phraseKey ? '' : phraseKey;
+        lastSyncedTyomuotoRef.current = nextKey;
+        setActiveTyomuotoKey(nextKey);
+        if (actions?.setSignal) {
+            tyomuotoPhrases.forEach((p) => {
+                actions.setSignal(p.phrase_key, p.phrase_key === nextKey);
+            });
+        }
+    };
+
+    const selectTyoymparisto = (phraseKey) => {
+        const nextKey = activeTyoymparistoKey === phraseKey ? '' : phraseKey;
+        lastSyncedTyoymparistoRef.current = nextKey;
+        setActiveTyoymparistoKey(nextKey);
+        if (actions?.setSignal) {
+            tyoymparistoPhrases.forEach((p) => {
+                actions.setSignal(p.phrase_key, p.phrase_key === nextKey);
+            });
+        }
     };
 
     return (
@@ -368,7 +478,7 @@ const TavoitteetPaneeli = ({
                 </div>
             )}
 
-            {/* DIGITAIDOT (keskitetty tähän laatikkoon) */}
+            {/* DIGITAIDOT */}
             {(onHyvatDigitaidot || onHeikotDigitaidot) && (
                 <div style={{ marginTop: '1rem', display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
                     <span className="stat-label" style={{ margin: 0 }}>Sähköisen asioinnin valmius:</span>
@@ -378,7 +488,76 @@ const TavoitteetPaneeli = ({
                 </div>
             )}
 
-            {/* VAHVUUDET */}
+            {/* VOIMAVARAKESKEISET VAHVUUDET JA TYÖSKENTELYTAVAT */}
+            {tyotapaPhrases.length > 0 && (
+                <div style={{ marginTop: '1.5rem' }}>
+                    <label className="icon-label" style={{ marginBottom: '0.2rem' }}>
+                        <Sparkles size={15} className="text-primary" /> Työskentelytavat ja vahvuudet (siirtyy myös työnhakuprofiiliin)
+                    </label>
+                    <span style={{ display: 'block', fontSize: '0.78rem', color: '#64748b', marginBottom: '0.5rem' }}>
+                        Valitse mieluiten 2–3 kuvaavinta työnhakuprofiilia varten.
+                    </span>
+                    <div className="chip-container" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        {tyotapaPhrases.map((phrase) => {
+                            const isActive = activeTyotapaKeys.includes(phrase.phrase_key);
+                            return (
+                                <div key={phrase.phrase_key} onClick={() => toggleTyotapa(phrase.phrase_key)} style={{ cursor: 'pointer' }}>
+                                    <Tag type={isActive ? 'success' : 'primary'}>
+                                        {isActive ? '✓' : '+'} {phrase.short_title}
+                                    </Tag>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
+
+            {/* TYÖSKENTELYMUOTO JA TYÖYMPÄRISTÖ */}
+            {(tyomuotoPhrases.length > 0 || tyoymparistoPhrases.length > 0) && (
+                <div className="grid-cols-2" style={{ marginTop: '1.25rem', gap: '1rem' }}>
+                    {tyomuotoPhrases.length > 0 && (
+                        <div>
+                            <label className="icon-label" style={{ marginBottom: '0.45rem' }}>
+                                <Users size={15} className="text-primary" /> Työskentelymuoto (valitse yksi tai jätä tyhjäksi)
+                            </label>
+                            <div className="chip-container" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                {tyomuotoPhrases.map((phrase) => {
+                                    const isActive = activeTyomuotoKey === phrase.phrase_key;
+                                    return (
+                                        <div key={phrase.phrase_key} onClick={() => selectTyomuoto(phrase.phrase_key)} style={{ cursor: 'pointer' }}>
+                                            <Tag type={isActive ? 'success' : 'primary'}>
+                                                {isActive ? '✓' : '+'} {phrase.short_title}
+                                            </Tag>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+
+                    {tyoymparistoPhrases.length > 0 && (
+                        <div>
+                            <label className="icon-label" style={{ marginBottom: '0.45rem' }}>
+                                <Sun size={15} className="text-primary" /> Työympäristö (ammatillinen mieltymys)
+                            </label>
+                            <div className="chip-container" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                {tyoymparistoPhrases.map((phrase) => {
+                                    const isActive = activeTyoymparistoKey === phrase.phrase_key;
+                                    return (
+                                        <div key={phrase.phrase_key} onClick={() => selectTyoymparisto(phrase.phrase_key)} style={{ cursor: 'pointer' }}>
+                                            <Tag type={isActive ? 'success' : 'primary'}>
+                                                {isActive ? '✓' : '+'} {phrase.short_title}
+                                            </Tag>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* HAKUKANAVAT */}
             <label className="stat-label" style={{ marginTop: '1.5rem' }}>Hakukanavat ja työnhakutaidot (Vahvuudet)</label>
             <div className="chip-container" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
                 {hakuPhrases.map((phrase) => {
@@ -422,7 +601,6 @@ const TavoitteetPaneeli = ({
                 </div>
             )}
 
-            {/* OMAT LISÄTARKENNUKSET (ei ylikirjoitu valinnoista) */}
             <label className="icon-label">Omat lisätarkennukset tavoitteista ja osaamisesta</label>
             <textarea
                 className="modern-input"

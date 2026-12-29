@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { UserPlus, Sparkles, FileText, RotateCcw } from 'lucide-react';
+import { supabase } from '../../../utils/supabaseClient';
 import { postNightfright } from '../../../utils/nightfright';
 
 import Modal from '../../common/Modal';
@@ -101,6 +102,37 @@ const LaheteModal = ({
     const [previousText, setPreviousText] = useState(null);
     const [isGenerating, setIsGenerating] = useState(false);
     const [error, setError] = useState(null);
+    const [contextPhrases, setContextPhrases] = useState([]);
+
+    // Haetaan uudet 33 § -fraasiryhmät kerran roolipohjaista lähetesuodatusta varten
+    useEffect(() => {
+        let isMounted = true;
+        const fetchContextPhrases = async () => {
+            try {
+                const { data, error: dbErr } = await supabase
+                    .from('phrases')
+                    .select('phrase_key, grouping_key, base_text, metadata, priority_score')
+                    .in('grouping_key', [
+                        'vahvuus_tyotapa',
+                        'tyoskentelymuoto',
+                        'tyoymparisto',
+                        'liikkuminen_tyomatka',
+                        'liikkuminen_hyvinvointi'
+                    ])
+                    .order('priority_score', { ascending: true });
+
+                if (!dbErr && data && isMounted) {
+                    setContextPhrases(data);
+                }
+            } catch (e) {
+                console.error('Virhe lähetteen kontekstifraasien latauksessa:', e);
+            }
+        };
+        fetchContextPhrases();
+        return () => {
+            isMounted = false;
+        };
+    }, []);
 
     const contextData = useMemo(() => {
         const signals = state?.signals || {};
@@ -127,20 +159,28 @@ const LaheteModal = ({
             computeMonthsFromStartDate(state?.suunnitelman_perustiedot)
         );
 
-        let tyokyky = '';
+        const tkPaavalinta =
+            state?.['custom-tyokyky_paavalinta'] ||
+            state?.tyokyky?.tyokyky_paavalinta ||
+            '';
+        const tyokykyParts = [];
         if (
+            tkPaavalinta === 'tyokyky_alentunut' ||
             isSignalActive(signals, 'TYOKYKY_ALENTUNUT') ||
-            isSignalActive(signals, 'tyokyky_alentunut') ||
-            state?.tyokyky?.tyokyky_paavalinta === 'tyokyky_alentunut'
+            isSignalActive(signals, 'tyokyky_alentunut')
         ) {
-            tyokyky = 'Alentunut työkyky / osatyökykyisyys';
+            tyokykyParts.push('Alentunut työkyky / osatyökykyisyys');
         } else if (
+            tkPaavalinta === 'tyokyky_selvityksessa' ||
             isSignalActive(signals, 'TYOKYKY_SELVITYKSESSA') ||
-            isSignalActive(signals, 'tyokyky_selvityksessa') ||
-            state?.tyokyky?.tyokyky_paavalinta === 'tyokyky_selvityksessa'
+            isSignalActive(signals, 'tyokyky_selvityksessa')
         ) {
-            tyokyky = 'Työkyky selvityksessä';
+            tyokykyParts.push('Työkyky selvityksessä');
         }
+        if (isSignalActive(signals, 'tyokyky_oma_arvio_matala')) {
+            tyokykyParts.push('Oma arvio työkyvystä matala (≤ 5/10)');
+        }
+        const tyokyky = tyokykyParts.join(', ');
 
         // Asiointihuomiot: tarkka kielitaso ilman ristiriitaista "puutteellinen"-leimaa
         const asiointihuomiot = [];
@@ -197,6 +237,30 @@ const LaheteModal = ({
             }
         });
 
+        // Uudet rakenteiset 33 § -valinnat roolipohjaista karsintaa varten
+        const activeByGroup = (groupKey) =>
+            contextPhrases.filter(
+                (p) => p.grouping_key === groupKey && isSignalActive(signals, p.phrase_key)
+            );
+
+        const activeTyotapaPhrases = activeByGroup('vahvuus_tyotapa');
+        const tyotavat = activeTyotapaPhrases.map((p) => p.base_text).filter(Boolean);
+        const tyojarjestelyHuomiot = activeTyotapaPhrases
+            .map((p) => p.metadata?.work_arrangement_note)
+            .filter(Boolean);
+        const tyoskentelymuoto = activeByGroup('tyoskentelymuoto')
+            .map((p) => p.base_text)
+            .filter(Boolean);
+        const tyoymparisto = activeByGroup('tyoymparisto')
+            .map((p) => p.base_text)
+            .filter(Boolean);
+        const tyomatkaLiikkuminen = activeByGroup('liikkuminen_tyomatka')
+            .map((p) => p.base_text)
+            .filter(Boolean);
+        const hyvinvointiLiikkuminen = activeByGroup('liikkuminen_hyvinvointi')
+            .map((p) => p.base_text)
+            .filter(Boolean);
+
         return {
             arvio33,
             escoAmmatti: state?.asiakas?.tavoiteammatti_esco_nimi || '',
@@ -204,9 +268,15 @@ const LaheteModal = ({
             kestoKk: kestoKk || null,
             tyokyky,
             asiointihuomiot,
-            palveluhistoria
+            palveluhistoria,
+            tyotavat,
+            tyojarjestelyHuomiot,
+            tyoskentelymuoto,
+            tyoymparisto,
+            tyomatkaLiikkuminen,
+            hyvinvointiLiikkuminen
         };
-    }, [state]);
+    }, [state, contextPhrases]);
 
     const availableQuestions = useMemo(() => {
         const roleId = selectedRole?.id || 'palveluntuottaja';
@@ -306,7 +376,13 @@ const LaheteModal = ({
                 tyottomyyden_kesto_kk: contextData.kestoKk,
                 tyokyky: contextData.tyokyky,
                 asiointihuomiot: contextData.asiointihuomiot,
-                palveluhistoria: contextData.palveluhistoria
+                palveluhistoria: contextData.palveluhistoria,
+                tyotavat: contextData.tyotavat,
+                tyoskentelymuoto: contextData.tyoskentelymuoto,
+                tyoymparisto: contextData.tyoymparisto,
+                tyojarjestely_huomiot: contextData.tyojarjestelyHuomiot,
+                tyomatka_liikkuminen: contextData.tyomatkaLiikkuminen,
+                hyvinvointi_liikkuminen: contextData.hyvinvointiLiikkuminen
             };
 
             const res = await postNightfright('/python/lahete-story', payload);
@@ -330,6 +406,12 @@ const LaheteModal = ({
     };
 
     if (!target) return null;
+
+    const showWorkStyleBadge =
+        (selectedRole?.id === 'psykologi' || selectedRole?.id === 'palveluntuottaja') &&
+        (contextData.tyotavat.length > 0 ||
+            contextData.tyoskentelymuoto.length > 0 ||
+            contextData.tyoymparisto.length > 0);
 
     const modalFooter = (
         <>
@@ -366,10 +448,13 @@ const LaheteModal = ({
                 <Badge variant={contextData.arvio33 ? 'success' : 'warning'}>
                     {contextData.arvio33 ? '✓ 33 § arvio mukana' : '⚠ 33 § arvio tyhjä'}
                 </Badge>
+                {showWorkStyleBadge && (
+                    <Badge variant="success">✓ Työskentelytavat &amp; ympäristö</Badge>
+                )}
                 {contextData.kestoKk >= 12 && (
                     <Badge variant="warning">Työttömyys: {contextData.kestoKk} kk</Badge>
                 )}
-                {contextData.tyokyky && (
+                {contextData.tyokyky && selectedRole?.id !== 'palveluntuottaja' && (
                     <Badge variant="info">{contextData.tyokyky}</Badge>
                 )}
                 {contextData.asiointihuomiot.map((h, i) => (
@@ -452,7 +537,7 @@ const LaheteModal = ({
                 </AlertBox>
             )}
 
-            {/* LÄHETTEEN MUOKATTAVA TEKSTIKENTTÄ (kääritty flexShrink: 0 -lohkoon, jotta ei kutistu 1 riviin) */}
+            {/* LÄHETTEEN MUOKATTAVA TEKSTIKENTTÄ */}
             <div style={{ flexShrink: 0, width: '100%' }}>
                 <label className="stat-label" style={{ display: 'block', marginBottom: '0.4rem' }}>
                     Lähetteen teksti (muokattavissa ennen kopiointia)
