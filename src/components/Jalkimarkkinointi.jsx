@@ -250,7 +250,7 @@ const Jalkimarkkinointi = ({ state }) => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [JSON.stringify(masterAsiakas.valitut_palvelut_id), JSON.stringify(state?.suunnitelma)]);
 
-    // 4. KOHDENNETTU LINKKIEN ESIVALINTA (ilman info_snippets-taulun muuttamista)
+    // 4. KOHDENNETTU LINKKIEN ESIVALINTA
     useEffect(() => {
         if (snippets.length === 0) return;
 
@@ -278,6 +278,15 @@ const Jalkimarkkinointi = ({ state }) => {
         const fullContext = [...activeSignalKeys, planContext, normalizeText(finalPlanText)]
             .join(' ')
             .replace(/helsinki-lisa/g, 'helsinkilisa');
+
+        const hasActivePlanOrTasks = Boolean(
+            planItems.length > 0 ||
+            lkmArvo > 0 ||
+            profiiliTila === 'asiakas_tekee' ||
+            activeTyokykyToimet.length > 0 ||
+            finalPlanText.trim() ||
+            meetingSummary.trim()
+        );
 
         const hasDigiBarrier =
             isSignalActive(userSignals, 'puutteelliset_digitaidot') ||
@@ -336,11 +345,15 @@ const Jalkimarkkinointi = ({ state }) => {
         snippets.forEach((snippet) => {
             const key = normalizeText(snippet.snippet_key);
 
-            // 1. Työnantajalinkit ja liian yleiset linkit jäävät aina käsin valittaviksi
+            // 1. Työnantajalinkit ja yleislinkit jäävät aina käsin valittaviksi
             if (MANUAL_ONLY_SNIPPET_KEYS.has(key)) return;
 
-            // 2. Täsmäsäännöt nykyiselle info_snippets-taululle
-            if (key.includes('tyohaku_profiili') || key.includes('profiili')) {
+            // 2. Täsmäsäännöt info_snippets-riveille
+            if (key === 'asiointipalvelu') {
+                if (hasActivePlanOrTasks) preSelected.push(snippet.id);
+                return;
+            }
+            if (key === 'tyonhakuprofiili' || key.includes('tyohaku_profiili') || key.includes('profiili')) {
                 if (profiiliTila === 'asiakas_tekee') preSelected.push(snippet.id);
                 return;
             }
@@ -400,8 +413,8 @@ const Jalkimarkkinointi = ({ state }) => {
                 return;
             }
 
-            // 3. Yleinen varasääntö mahdollisille tulevaisuudessa lisättäville riveille
-            if (snippet.triggers) {
+            // 3. Yleinen varasääntö mahdollisille uusille riveille
+            if (snippet.triggers && snippet.triggers.trim()) {
                 const triggersArray = snippet.triggers.split(',').map(normalizeText);
                 const isMatch = triggersArray.some((trigger) => {
                     const cleanTrigger = trigger.replace('_puollettu', '').replace('_valittu', '');
@@ -424,6 +437,7 @@ const Jalkimarkkinointi = ({ state }) => {
         referralTargets,
         activeTyokykyToimet,
         profiiliTila,
+        lkmArvo,
         isSelkokieli,
         finalPlanText,
         meetingSummary
