@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '../utils/supabaseClient';
-import { PenTool, Blocks, Combine, Zap } from 'lucide-react';
+import { PenTool, Blocks, Combine, Zap, MessageSquare } from 'lucide-react';
 import PuzzleComposer from './PuzzleComposer';
 import PieceEditor from './PieceEditor';
 import PuzzleBuilder from './PuzzleBuilder';
+import SmsPikaEditori from './SmsPikaEditori';
 
 function PuzzleGenerator({ state }) {
     const [activeMode, setActiveMode] = useState('composer');
@@ -21,7 +22,6 @@ function PuzzleGenerator({ state }) {
     const [forcedPuzzleId, setForcedPuzzleId] = useState(null);
     const [suggestedPieces, setSuggestedPieces] = useState([]);
 
-    // KORJAUS: Lisätty isInitialLoad parametri. Oletuksena false (taustapäivitys).
     const fetchData = async (isInitialLoad = false) => {
         if (isInitialLoad) setIsLoading(true);
         try {
@@ -43,7 +43,6 @@ function PuzzleGenerator({ state }) {
         if (isInitialLoad) setIsLoading(false);
     };
 
-    // Alkulataus asettaa isInitialLoad = true, jotta näytetään latausruutu
     useEffect(() => { fetchData(true); }, []);
 
     const greetings = useMemo(() => allPieces.filter(p => p.category === 'Tervehdys'), [allPieces]);
@@ -106,55 +105,59 @@ function PuzzleGenerator({ state }) {
     return (
         <div id="osio-puzzle" style={{ width: '100%' }}>
             
-            {/* SANKARIALUE - Salainen ase (Pikaluonnos) */}
-            <div className="section-container" style={{ marginBottom: '2rem', background: 'var(--color-surface)', border: '2px solid var(--color-primary)' }}>
-                <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: 0 }}>
-                    <Zap color="var(--color-primary)" size={24} /> Viestin pikaluonnos
-                </h2>
-                <div style={{ marginBottom: '1rem' }}>
-                    <textarea 
-                        className="form-input" rows="3" 
-                        placeholder="Kirjoita lyhyesti asiasi ranskansalaisilla viivoilla (esim. 'Asiakas perui ajan, laita uusi haastatteluaika ja pyydä lääkärintodistus'). Järjestelmä muotoilee tekstin."
-                        value={omniboxPrompt} onChange={(e) => setOmniboxPrompt(e.target.value)}
-                        style={{ fontSize: '1.05rem', padding: '1rem', resize: 'vertical', border: '1px solid var(--color-border)', backgroundColor: '#fff' }}
-                    />
+            {/* SANKARIALUE - Piilotettu SMS-pikaeditorissa */}
+            {activeMode !== 'sms' && (
+                <div className="section-container" style={{ marginBottom: '2rem', background: 'var(--color-surface)', border: '2px solid var(--color-primary)' }}>
+                    <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: 0 }}>
+                        <Zap color="var(--color-primary)" size={24} /> Viestin pikaluonnos
+                    </h2>
+                    <div style={{ marginBottom: '1rem' }}>
+                        <textarea 
+                            className="form-input" rows="3" 
+                            placeholder="Kirjoita lyhyesti asiasi ranskansalaisilla viivoilla (esim. 'Asiakas perui ajan, laita uusi haastatteluaika ja pyydä lääkärintodistus'). Järjestelmä muotoilee tekstin."
+                            value={omniboxPrompt} onChange={(e) => setOmniboxPrompt(e.target.value)}
+                            style={{ fontSize: '1.05rem', padding: '1rem', resize: 'vertical', border: '1px solid var(--color-border)', backgroundColor: '#fff' }}
+                        />
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '1.5rem', backgroundColor: 'var(--color-background-alt)', padding: '1rem', borderRadius: '8px' }}>
+                        <div>
+                            <label style={{ fontSize: '0.85rem', fontWeight: 'bold' }}>👋 Tervehdys</label>
+                            <select className="modern-select" value={selectedGreeting} onChange={(e) => setSelectedGreeting(e.target.value)}>
+                                <option value="">-- Ei tervehdystä --</option>
+                                {greetings.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+                            </select>
+                        </div>
+                        <div>
+                            <label style={{ fontSize: '0.85rem', fontWeight: 'bold' }}>⚖️ Lakiteksti / Ohje</label>
+                            <select className="modern-select" value={selectedLegal} onChange={(e) => setSelectedLegal(e.target.value)}>
+                                <option value="">-- Ei lakitekstiä --</option>
+                                {legals.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+                            </select>
+                        </div>
+                        <div>
+                            <label style={{ fontSize: '0.85rem', fontWeight: 'bold' }}>✍️ Allekirjoitus</label>
+                            <select className="modern-select" value={selectedSignature} onChange={(e) => setSelectedSignature(e.target.value)}>
+                                <option value="">-- Ei allekirjoitusta --</option>
+                                {signatures.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+                            </select>
+                        </div>
+                    </div>
+                    <button onClick={handleGenerateMessage} disabled={isGenerating || !omniboxPrompt} className="btn" style={{ width: '100%', padding: '1rem', fontSize: '1.1rem', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '0.5rem' }}>
+                        <Zap size={20} /> {isGenerating ? 'Muotoillaan viestiä...' : 'Muotoile viestiksi'}
+                    </button>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '1.5rem', backgroundColor: 'var(--color-background-alt)', padding: '1rem', borderRadius: '8px' }}>
-                    <div>
-                        <label style={{ fontSize: '0.85rem', fontWeight: 'bold' }}>👋 Tervehdys</label>
-                        <select className="modern-select" value={selectedGreeting} onChange={(e) => setSelectedGreeting(e.target.value)}>
-                            <option value="">-- Ei tervehdystä --</option>
-                            {greetings.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
-                        </select>
-                    </div>
-                    <div>
-                        <label style={{ fontSize: '0.85rem', fontWeight: 'bold' }}>⚖️ Lakiteksti / Ohje</label>
-                        <select className="modern-select" value={selectedLegal} onChange={(e) => setSelectedLegal(e.target.value)}>
-                            <option value="">-- Ei lakitekstiä --</option>
-                            {legals.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
-                        </select>
-                    </div>
-                    <div>
-                        <label style={{ fontSize: '0.85rem', fontWeight: 'bold' }}>✍️ Allekirjoitus</label>
-                        <select className="modern-select" value={selectedSignature} onChange={(e) => setSelectedSignature(e.target.value)}>
-                            <option value="">-- Ei allekirjoitusta --</option>
-                            {signatures.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
-                        </select>
-                    </div>
-                </div>
-                <button onClick={handleGenerateMessage} disabled={isGenerating || !omniboxPrompt} className="btn" style={{ width: '100%', padding: '1rem', fontSize: '1.1rem', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '0.5rem' }}>
-                    <Zap size={20} /> {isGenerating ? 'Muotoillaan viestiä...' : 'Muotoile viestiksi'}
-                </button>
-            </div>
+            )}
 
             {/* Navigaatio */}
-            <div style={{ display: 'flex', justifyContent: 'center', gap: '0.5rem', marginBottom: '2rem', backgroundColor: 'var(--color-surface)', padding: '0.5rem', borderRadius: '8px', border: '1px solid var(--color-border)', width: 'fit-content', margin: '0 auto 2rem auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '2rem', backgroundColor: 'var(--color-surface)', padding: '0.5rem', borderRadius: '8px', border: '1px solid var(--color-border)', width: 'fit-content', margin: '0 auto 2rem auto' }}>
                 <button onClick={() => setActiveMode('composer')} className={`btn ${activeMode !== 'composer' ? 'btn--secondary' : ''}`} style={{ border: 'none', display: 'flex', gap: '0.5rem', alignItems: 'center' }}><PenTool size={18} /> Generaattori</button>
+                <button onClick={() => setActiveMode('sms')} className={`btn ${activeMode !== 'sms' ? 'btn--secondary' : ''}`} style={{ border: 'none', display: 'flex', gap: '0.5rem', alignItems: 'center' }}><MessageSquare size={18} /> Pikakutsu (SMS)</button>
                 <button onClick={() => setActiveMode('pieces')} className={`btn ${activeMode !== 'pieces' ? 'btn--secondary' : ''}`} style={{ border: 'none', display: 'flex', gap: '0.5rem', alignItems: 'center' }}><Blocks size={18} /> Palikkasorvaamo</button>
                 <button onClick={() => setActiveMode('builder')} className={`btn ${activeMode !== 'builder' ? 'btn--secondary' : ''}`} style={{ border: 'none', display: 'flex', gap: '0.5rem', alignItems: 'center' }}><Combine size={18} /> Kokoamo</button>
             </div>
 
             {activeMode === 'composer' && <PuzzleComposer state={state} puzzles={puzzles} allPieces={allPieces} blueprints={blueprints} forcedPuzzleId={forcedPuzzleId} initialSuggestedPieces={suggestedPieces} />}
+            {activeMode === 'sms' && <SmsPikaEditori allPieces={allPieces} />}
             {activeMode === 'pieces' && <PieceEditor allPieces={allPieces} refreshData={fetchData} />}
             {activeMode === 'builder' && <PuzzleBuilder puzzles={puzzles} allPieces={allPieces} blueprints={blueprints} refreshData={fetchData} />}
             

@@ -126,8 +126,8 @@ export const parseICS = (icsText, validTokens = []) => {
                     if (foundToken) {
                         currentEvent.sync_token = foundToken;
                     } else {
-                        // 2. Vanha Fallback-tutka (Asiantuntija Vesa Nessling)
-                        const tokenMatch = value.match(/Asiantuntija Vesa Nessling(?:\\n|\n)(.+)/);
+                        // 2. Fallback-tutka (nykyinen ja vanha allekirjoitus, pysähtyy rivinvaihtoon)
+                        const tokenMatch = value.match(/(?:Asiantuntija Vesa Nessling|Vesa Nessling,\s*Helsingin työllisyyspalvelut)(?:\\n|\r?\n)+(.+?)(?:\\n|\r?\n|$)/);
                         if (tokenMatch && tokenMatch[1]) {
                             currentEvent.sync_token = tokenMatch[1].replace(/\\n/g, '').trim();
                         }

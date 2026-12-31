@@ -43,7 +43,7 @@ const AikatauluEhdotus = ({ state, actions }) => {
     const [dbSettings, setDbSettings] = useState(null); 
     const [dbUniversalData, setDbUniversalData] = useState([]); 
     const [roomBookings, setRoomBookings] = useState([]); 
-    const [nationalHolidays, setNationalHolidays] = useState([]); // 🟢 UUSI
+    const [nationalHolidays, setNationalHolidays] = useState([]);
     const [loading, setLoading] = useState(true);
 
     const [selectedRule, setSelectedRule] = useState(null);
@@ -76,16 +76,31 @@ const AikatauluEhdotus = ({ state, actions }) => {
             if (info && (info.cat === 'Äidinkieli' || info.cat === 'Asiointikieli')) lang = info.label;
         });
 
-        const isDomestic = ['suomi', 'ruotsi', 'englanti'].includes(lang.toLowerCase().trim());
-        const needsInterpreter = !isDomestic || explicitTulkki;
+        const tulkkiVarLang =
+            state?.suunnitelman_perustiedot?.osallistuu_tulkki?.muuttujat?.KIELI ||
+            state?.suunnitelman_perustiedot?.osallistuu_tulkki?.muuttujat?.['[KIELI]'] ||
+            state?.['custom-tulkkikieli'] ||
+            '';
+
+        if (tulkkiVarLang && String(tulkkiVarLang).trim()) {
+            lang = String(tulkkiVarLang).trim();
+        } else if (explicitTulkki && (lang || '').toLowerCase().trim() === 'suomi' && state?.asiakas?.aidinkieli) {
+            lang = state.asiakas.aidinkieli;
+        }
+
+        const normLang = (lang || '').toLowerCase().trim();
+        const needsInterpreter = explicitTulkki;
+        const displayLanguage = needsInterpreter
+            ? (normLang && normLang !== 'suomi' ? lang : 'Määrittelemätön kieli')
+            : (lang || 'suomi');
 
         return {
-            language: lang,
-            displayLanguage: !isDomestic ? lang : (explicitTulkki ? 'Määrittelemätön kieli' : 'suomi'),
+            language: lang || 'suomi',
+            displayLanguage,
             needsInterpreter,
             hasTulkkiSignal: explicitTulkki
         };
-    }, [state?.asiakas, activeSignals, getSignalInfo]);
+    }, [state?.asiakas, state?.suunnitelman_perustiedot, state?.['custom-tulkkikieli'], activeSignals, getSignalInfo]);
 
     const { virallinenTeksti, virallinenTekstiICS, smsTeksti, resolvedAddress } = useViestiKokoamo(
         selectedRule,
@@ -105,7 +120,6 @@ const AikatauluEhdotus = ({ state, actions }) => {
 
                 const queryIds = [currentExpertId, LEGACY_ID];
 
-                // 🟢 LISÄTTY: Haetaan myös national_holidays_cache
                 const [kb, er, av, locs, sets, uni, rooms, holidays] = await Promise.all([
                     supabase.schema('espan').from('knowledge_base').select('*'),
                     supabase.schema('espan').from('expert_availability_rules').select('*').in('expert_id', queryIds),
@@ -124,7 +138,7 @@ const AikatauluEhdotus = ({ state, actions }) => {
                 setDbSettings(sets.data?.[0] || null);
                 setDbUniversalData(uni.data || []);
                 setRoomBookings(rooms.data || []);
-                setNationalHolidays(holidays.data || []); // 🟢 Tallennetaan juhlapyhät
+                setNationalHolidays(holidays.data || []);
             } catch (err) { 
                 console.error("Tietokantavirhe:", err); 
             }
@@ -190,7 +204,6 @@ const AikatauluEhdotus = ({ state, actions }) => {
             const targetDur = getTargetDuration(type, activeForcedMode || viewMode);
             setIntelDuration(targetDur);
 
-            // 🟢 Välitetään nationalHolidays viimeisenä!
             const slots = findIntelSlots(
                 type, expertRules, bookedSlots, searchStart, targetDur, 2, 
                 dbSettings, activeSuggestion?.priority === 1, expertLocations, {}, 
@@ -256,7 +269,7 @@ const AikatauluEhdotus = ({ state, actions }) => {
             
             draftBasket = generateSmartDraft(
                 ruleObj, expertRules, bookedSlots, newCount, newPeriod, passedTargetDate, 
-                expertLocations, dbSettings, mode, idealLoc, duration, roomBookings, nationalHolidays // 🟢 Välitetään tarvittaessa
+                expertLocations, dbSettings, mode, idealLoc, duration, roomBookings, nationalHolidays
             );
         } else {
             draftBasket = generateSmartDraft(ruleObj, expertRules, bookedSlots, newCount, newPeriod, passedTargetDate, expertLocations);

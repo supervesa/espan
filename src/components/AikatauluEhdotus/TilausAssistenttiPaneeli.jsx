@@ -1,22 +1,60 @@
-import React, { useState, useMemo, useEffect } from 'react';
-// 🟢 LISÄTTY: Clock-ikoni
+// --- src/components/AikatauluEhdotus/TilausAssistenttiPaneeli.jsx ---
+import React, { useState, useMemo } from 'react';
 import { Copy, Calendar, MessageSquare, AlertTriangle, ExternalLink, MapPin, ShieldCheck, Clock } from 'lucide-react';
 import AutocompleteInterpreterInput from '../common/AutocompleteInterpreterInput';
-// 🟢 LISÄTTY: CopyButton
 import CopyButton from '../common/CopyButton';
+
+const getRuleTypeCode = (rule) => {
+  const title = (rule?.title || '').toLowerCase();
+  if (rule?.metadata?.triggers?.require_yleistuki || title.includes('aktivointi')) return 'AK';
+  if (title.includes('46') || title.includes('päättyminen')) return '46';
+  if (title.includes('alkuhaastattelu')) return 'AH';
+  if (title.includes('täydentävä')) return 'TK';
+  return 'TH';
+};
+
+const getLocationCode = (addressStr = '', locNameStr = '') => {
+  const combined = `${addressStr} ${locNameStr}`.toLowerCase().replace(/ä/g, 'a').replace(/ö/g, 'o');
+  if (combined.includes('itakeskus') || combined.includes('asiakkaankatu') || combined.includes('itakatu')) return 'IK';
+  if (combined.includes('malminkatu') && /(?:^|\s)4\.?\s*krs/.test(combined)) return 'M4';
+  if (combined.includes('malminkatu') && /(?:^|\s)3\.?\s*krs/.test(combined)) return 'M3';
+  if (combined.includes('malminkatu')) return 'MK';
+  return '';
+};
+
+const buildSmsRefCode = ({ startObj, loopMode, rule, loopLocType, loopLocationStr, loopLocName, needsInterpreter }) => {
+  const yy = String(startObj.getFullYear()).slice(-2);
+  const mm = String(startObj.getMonth() + 1).padStart(2, '0');
+  const dd = String(startObj.getDate()).padStart(2, '0');
+  const hh = String(startObj.getHours()).padStart(2, '0');
+  const min = String(startObj.getMinutes()).padStart(2, '0');
+  const modeLetter = loopMode === 'kaynti' ? 'K' : 'P';
+  const typeCode = getRuleTypeCode(rule);
+
+  const parts = ['ESP', `${yy}${mm}${dd}`, `${hh}${min}`, modeLetter, typeCode];
+
+  if (loopMode === 'kaynti' && loopLocType !== 'eta') {
+    const locCode = getLocationCode(loopLocationStr, loopLocName);
+    if (locCode) parts.push(locCode);
+  }
+
+  if (needsInterpreter) {
+    parts.push('T');
+  }
+
+  return parts.join('-');
+};
 
 function TilausAssistenttiPaneeli({ basket, virallinenTeksti, virallinenTekstiICS, smsTeksti, selectedRule, expertLocations = [], resolvedAddress = '', interpreterState = {} }) {
   const activeSlot = basket && basket.length > 0 ? basket[0] : null;
   const meetingType = activeSlot?.mode || 'puhelu'; 
   
-  // 🟢 LISÄTTY: Luetaan kesto korista (tai oletuksena 60)
   const slotDuration = activeSlot?.duration_minutes || 60;
   
   const slotDateObj = activeSlot ? new Date(activeSlot.time) : new Date();
   const dateParts = slotDateObj.toLocaleDateString('fi-FI').split('.'); 
   const timeStr = slotDateObj.toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit' }).replace('.', ':'); 
 
-  // 🟢 LISÄTTY: Muotoillaan päivämäärä muodossa 01.01.2026 kopiointia varten
   const copyableDateStr = `${dateParts[0].padStart(2, '0')}.${dateParts[1].padStart(2, '0')}.${dateParts[2]}`;
 
   const currentDayRow = useMemo(() => {
@@ -36,7 +74,7 @@ function TilausAssistenttiPaneeli({ basket, virallinenTeksti, virallinenTekstiIC
   const [copySuccess, setCopySuccess] = useState('');
   const [asiakasId, setAsiakasId] = useState('');
 
-  // 1. TULKKITILAUS-ID KORJATTU (Muoto: MAN-1509-1300-P)
+  // TULKKITILAUS-ID (Muoto: MAN-1509-1300-P)
   const generatedTunniste = useMemo(() => {
     if (!interpreterState.needsInterpreter) return '';
     const langCode = interpreterState.displayLanguage && interpreterState.displayLanguage !== 'Määrittelemätön kieli' ? interpreterState.displayLanguage.substring(0, 3).toUpperCase() : 'TUL';
@@ -82,7 +120,7 @@ function TilausAssistenttiPaneeli({ basket, virallinenTeksti, virallinenTekstiIC
     setTimeout(() => setCopySuccess(''), 2500);
   };
 
-  // UUSI LAAJENNETTU ICS-MOOTTORI (Monivaraustuki)
+  // LAAJENNETTU ICS-MOOTTORI (Monivaraustuki + SMS-VIITE ennen kalenteritekstiä)
   const downloadICS = () => {
     if (!basket || basket.length === 0) return;
     
@@ -94,7 +132,6 @@ function TilausAssistenttiPaneeli({ basket, virallinenTeksti, virallinenTekstiIC
 
     basket.forEach((slotItem, index) => {
       const startObj = new Date(slotItem.time);
-      // 🟢 KORJATTU: Käytetään dynaamista kestoa korista (tai 60 min hätävarana)
       const loopDuration = slotItem.duration_minutes || 60;
       const endObj = new Date(startObj.getTime() + loopDuration * 60 * 1000); 
       
@@ -108,6 +145,7 @@ function TilausAssistenttiPaneeli({ basket, virallinenTeksti, virallinenTekstiIC
 
       const loopDayRow = expertLocations.find(l => l.date === `${loopYyyy}-${loopMm}-${loopDd}`);
       const loopLocType = loopDayRow?.location_type || 'toimisto';
+      const loopLocName = loopDayRow?.location_name || '';
       
       let loopLocationStr = resolvedAddress;
       if (loopMode === 'puhelu') {
@@ -125,21 +163,30 @@ function TilausAssistenttiPaneeli({ basket, virallinenTeksti, virallinenTekstiIC
         loopTunniste = `${langCode}-${dateKoodi}-${timeKoodi}-${modeLetter}`;
       }
 
+      const loopSmsRef = buildSmsRefCode({
+        startObj,
+        loopMode,
+        rule: selectedRule,
+        loopLocType,
+        loopLocationStr,
+        loopLocName,
+        needsInterpreter: interpreterState.needsInterpreter
+      });
+
       let actualICSDescriptionText = (virallinenTekstiICS || virallinenTeksti || '');
       actualICSDescriptionText = actualICSDescriptionText.split(baseDateFi).join(loopDateFi).split(baseTimeFi).join(loopTimeFi);
       
       let actualVirallinenTeksti = (virallinenTeksti || '').replace(/\n/g, '\\n');
       actualVirallinenTeksti = actualVirallinenTeksti.split(baseDateFi).join(loopDateFi).split(baseTimeFi).join(loopTimeFi);
 
-      // ---- STEALTH TOKENIN LISÄYS ----
-      // Napataan token korista (tai hätävara)
+      // ---- STEALTH TOKENIN LISÄYS (pysyy aina kalenteritekstin viimeisenä rivinä) ----
       const greetingToken = slotItem.sync_token || 'Mukavaa päivää';
-      // Lisätään token *vain* kalenteriin menevän tekstin loppuun uutena rivinä
       const finalIcsDescription = `${actualICSDescriptionText}\\n${greetingToken}`.replace(/\n/g, '\\n');
 
-      let description = `--- 1. VIRALLINEN ILMOITUSTEKSTI (Kopioitavaksi) ---\\n${actualVirallinenTeksti}\\n\\n--- 2. VIRALLINEN ILMOITUSTEKSTI (Kalenteriin) ---\\n${finalIcsDescription}`;
+      let description = `--- 1. VIRALLINEN ILMOITUSTEKSTI (Kopioitavaksi) ---\\n${actualVirallinenTeksti}\\n\\n--- SMS-VIITE ---\\n${loopSmsRef}\\n\\n--- 2. VIRALLINEN ILMOITUSTEKSTI (Kalenteriin) ---\\n${finalIcsDescription}`;
       let alarmBlock = '';
 
+      // Kalenterin otsikointi pidetään täsmälleen ennallaan
       const modeText = loopMode === 'kaynti' ? 'läsnä' : 'soitto';
       const rawId = asiakasId.trim();
       const tunnisteStr = interpreterState.needsInterpreter ? ` ${loopTunniste}` : '';
@@ -187,11 +234,9 @@ ${alarmBlock}END:VEVENT\n`;
           {meetingType === 'puhelu' ? <MessageSquare size={16} color="var(--color-primary)" /> : <MapPin size={16} color="var(--color-primary)" />}
           <span>{meetingType === 'puhelu' ? 'Puheluaika' : 'Lähitapaaminen'}: {dateParts[0]}.{dateParts[1]}. klo {timeStr}</span>
         </div>
-        {/* 🟢 LISÄTTY: Pyöreä kopiointinappula päivämäärälle */}
         <CopyButton textToCopy={copyableDateStr} variant="circle" label="Kopioi päivämäärä" successLabel="Kopioitu" />
       </div>
 
-      {/* 🟢 LISÄTTY: Keston näyttö paneelissa */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.75rem', color: '#64748b', marginTop: '-0.5rem', marginBottom: '0.2rem' }}>
         <Clock size={12} />
         <span>Varattu aika kalenteriin: <strong>{slotDuration} minuuttia</strong></span>
@@ -213,10 +258,10 @@ ${alarmBlock}END:VEVENT\n`;
         </button>
         
         <button 
-          onClick={() => copyToClipboard(smsTeksti, 'Pika-kutsu')}
+          onClick={() => copyToClipboard(smsTeksti, `Pika-kutsu (${meetingType === 'kaynti' ? 'käynti' : 'puhelu'})`)}
           style={{ width: '100%', padding: '0.65rem', backgroundColor: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '6px', cursor: 'pointer', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '0.5rem', fontWeight: '600', fontSize: '0.8rem', color: '#334155', boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}
         >
-          <Copy size={14} /> Kopioi pika-kutsu (SMS)
+          <Copy size={14} /> Kopioi pika-kutsu (SMS – {meetingType === 'kaynti' ? 'käynti' : 'puhelu'})
         </button>
       </div>
 
@@ -226,7 +271,6 @@ ${alarmBlock}END:VEVENT\n`;
             <ExternalLink size={14} /> Tulkkipalvelun tilaus ({interpreterState.displayLanguage})
           </div>
 
-          {/* ÄLYKÄS UUSI TULKKI-INPUT YHDISTETTY TÄHÄN */}
           <div style={{ paddingBottom: '0.2rem' }}>
             <AutocompleteInterpreterInput 
               language={interpreterState?.displayLanguage} 

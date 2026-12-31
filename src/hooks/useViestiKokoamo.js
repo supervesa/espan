@@ -1,5 +1,20 @@
+// --- src/hooks/useViestiKokoamo.js ---
 import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '../utils/supabaseClient';
+
+const SMS_KAYNTI_PIECE_ID = '26c9b93b-2bf4-42cc-8d16-c173f2abd49d';       // Pikatapaaminen (käynti)
+const SMS_PUHELU_PIECE_ID = 'c0000000-0000-0000-0000-000000000003';       // Ilmoitus tulevasta soitosta (Tarkka aika)
+const PUHELU_09310_PIECE_ID = '99999999-9999-9999-9999-999999999999';     // Soitto 09310 -numerosta
+
+const getReasonText = (rule) => {
+    const title = (rule?.title || '').toLowerCase();
+    if (rule?.metadata?.triggers?.require_yleistuki || title.includes('aktivointi')) {
+        return 'täydentävä työnhakukeskustelu';
+    }
+    if (title.includes('alkuhaastattelu')) return 'alkuhaastattelu';
+    if (title.includes('täydentävä')) return 'täydentävä työnhakukeskustelu';
+    return 'työnhakukeskustelu';
+};
 
 export function useViestiKokoamo(selectedRule, basket, isMandatory, expertLocations = [], interpreterState = {}) {
     const [virallinenTeksti, setVirallinenTeksti] = useState('');
@@ -47,11 +62,8 @@ export function useViestiKokoamo(selectedRule, basket, isMandatory, expertLocati
             setError(null);
             try {
                 const templates = selectedRule.metadata?.message_templates || {};
-                
-                // ==========================================
-                // UUSI JOUSTAVA TEMPLATE-HAKU (EI KAATUMISTA)
-                // ==========================================
                 const puzzleId = templates[meetingMode];
+                const reasonText = getReasonText(selectedRule);
 
                 if (!puzzleId) {
                     console.warn(`Säännöllä '${selectedRule.title}' ei ole määriteltynä templatea tavalle: '${meetingMode}'. Käytetään oletustekstiä.`);
@@ -61,13 +73,10 @@ export function useViestiKokoamo(selectedRule, basket, isMandatory, expertLocati
                     setVirallinenTeksti(fallbackText);
                     setVirallinenTekstiICS(fallbackText);
                     setSmsTeksti(fallbackText);
-                    
-                    // Asetetaan osoite manuaalisesti jotta TilausAssistenttiPaneeli ei hajoa
                     setResolvedAddress(meetingMode === 'kaynti' ? (currentLocName || 'Asiointipaikka') : 'Puhelin');
                     setIsLoading(false);
-                    return; // Katkaistaan suoritus tähän, koska puzzlea ei ole haettavaksi
+                    return;
                 }
-                // ==========================================
 
                 const [puzzleRes, blueprintsRes] = await Promise.all([
                     supabase.from('puzzles').select('*').eq('id', puzzleId).single(),
@@ -83,25 +92,32 @@ export function useViestiKokoamo(selectedRule, basket, isMandatory, expertLocati
 
                 if (puzzle.title.includes('(Aika määritelty)')) {
                     const altTitle = puzzle.title.replace('(Aika määritelty)', '(Yleinen)');
-                    const { data: altPuzzle } = await supabase.from('puzzles').select('id').eq('title', altTitle).single();
+                    const { data: altPuzzle } = await supabase
+                        .from('puzzles')
+                        .select('id')
+                        .eq('title', altTitle)
+                        .eq('category', puzzle.category)
+                        .maybeSingle();
+
                     if (altPuzzle) {
-                        const { data: altBps } = await supabase.from('puzzle_blueprints').select('piece_id, order_index').eq('puzzle_id', altPuzzle.id).order('order_index', { ascending: true });
+                        const { data: altBps } = await supabase
+                            .from('puzzle_blueprints')
+                            .select('piece_id, order_index')
+                            .eq('puzzle_id', altPuzzle.id)
+                            .order('order_index', { ascending: true });
                         if (altBps) altBlueprints = altBps;
                     }
                 }
 
-                // TULKKAUS-ADDONIN VALINTA DYNAAMISESTI INTERPRETER STATESTA
+                // TULKKAUS-ADDON: lisätään vain, kun osallistuu_tulkki-signaali on aktiivinen
                 let addonsText = '';
                 try {
                     const addonsArr = typeof puzzle.addons === 'string' ? JSON.parse(puzzle.addons) : (puzzle.addons || []);
-                    if (addonsArr.length > 0) {
-                        if (interpreterState.hasTulkkiSignal) {
-                            const addon = addonsArr.find(a => a.id === 'tulkki_osallistuu');
-                            if (addon) addonsText = addon.text;
-                        } else if (interpreterState.needsInterpreter) {
-                            const addon = addonsArr.find(a => a.id === 'tulkki_tarve');
-                            if (addon) addonsText = addon.text;
-                        }
+                    if (addonsArr.length > 0 && interpreterState.needsInterpreter) {
+                        const addon =
+                            addonsArr.find(a => a.id === 'tulkki_osallistuu') ||
+                            addonsArr.find(a => a.id === 'tulkki_tarve');
+                        if (addon) addonsText = addon.text;
                     }
                 } catch (e) {
                     console.warn("Addons-käsittelyvirhe:", e);
@@ -109,9 +125,10 @@ export function useViestiKokoamo(selectedRule, basket, isMandatory, expertLocati
 
                 const pieceIds = blueprints.map(bp => bp.piece_id);
                 const altPieceIds = altBlueprints ? altBlueprints.map(bp => bp.piece_id) : [];
-                const smsPieceId = '26c9b93b-2bf4-42cc-8d16-c173f2abd49d';
+                const smsPieceId = meetingMode === 'kaynti' ? SMS_KAYNTI_PIECE_ID : SMS_PUHELU_PIECE_ID;
+                const extraSmsIds = meetingMode === 'puhelu' ? [PUHELU_09310_PIECE_ID] : [];
                 
-                const allTargetIds = [...new Set([...pieceIds, ...altPieceIds, smsPieceId])];
+                const allTargetIds = [...new Set([...pieceIds, ...altPieceIds, smsPieceId, ...extraSmsIds])];
 
                 const [piecesRes, varsRes] = await Promise.all([
                     supabase.from('puzzle_pieces').select('*').in('id', allTargetIds),
@@ -157,7 +174,7 @@ export function useViestiKokoamo(selectedRule, basket, isMandatory, expertLocati
                         .replace(/{time}/g, timeStr)
                         .replace(/{expertName}/g, 'Vesa Nessling')
                         .replace(/{tapaamispaikka}/g, locAddress)
-                        .replace(/{reason}/g, 'työnhakukeskustelu')
+                        .replace(/{reason}/g, reasonText)
                         .replace(/{tekstiviesti}/g, `${dateStr} klo ${timeStr}`)
                         .replace(/{addons}/g, addonsText);
                     
@@ -197,9 +214,18 @@ export function useViestiKokoamo(selectedRule, basket, isMandatory, expertLocati
 
                 const smsPiece = piecesMap[smsPieceId];
                 if (smsPiece) {
-                    setSmsTeksti(korvaaMuuttujat(smsPiece.content));
+                    let smsRaw = smsPiece.content;
+                    if (meetingMode === 'puhelu' && !smsRaw.includes('09 310')) {
+                        const numPiece = piecesMap[PUHELU_09310_PIECE_ID];
+                        if (numPiece?.content) {
+                            smsRaw = `${smsRaw}\n\n${numPiece.content}`;
+                        }
+                    }
+                    setSmsTeksti(korvaaMuuttujat(smsRaw));
+                } else if (meetingMode === 'kaynti') {
+                    setSmsTeksti(`Kutsun sinut käynnille ${dateStr} klo ${timeStr}. Paikka: ${locAddress}. Tapaamisen aiheena on: ${reasonText}.`);
                 } else {
-                    setSmsTeksti(`Tavoittelen sinua puhelimitse ${dateStr} klo ${timeStr}. Yhteydenoton aiheena on työnhakukeskustelu.`);
+                    setSmsTeksti(`Tavoittelen sinua puhelimitse ${dateStr} klo ${timeStr}. Yhteydenoton aiheena on: ${reasonText}. Puhelu tulee 09 310 -alkuisesta numerosta.`);
                 }
 
             } catch (err) {
